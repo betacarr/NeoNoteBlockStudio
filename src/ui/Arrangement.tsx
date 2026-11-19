@@ -1,4 +1,4 @@
-import { inspectTrackDelete } from '../core/track-management';
+import { inspectTrackDelete, trackDeleteScope } from '../core/track-management';
 import { AudioRegion } from './AudioRegion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LockSimple, Plus } from '@phosphor-icons/react';
@@ -275,7 +275,7 @@ export function Arrangement(props: Props) {
     return grouped;
   }, [project.regions]);
   const selectedHeader=visibleTracks.find(t=>t.id===props.selectedTrack);
-  const headerDeleteCheck=selectedHeader?{ok:!selectedHeader.locked&&!project.tracks.some(t=>t.parentTrackId===selectedHeader.id&&t.locked)}:undefined;
+  const canDeleteHeader = useMemo(() => !!selectedHeader && !trackDeleteScope(project, selectedHeader.id).lockReason, [project, selectedHeader]);
   const menuDeleteCheck=useMemo(()=>trackMenu?inspectTrackDelete(project,trackMenu.id,new Set(visibleTracks.map(t=>t.id))):undefined,[project,trackMenu?.id,visibleTracks]);
   const referenceAsset = project.assets.find(asset => asset.id === project.reference?.assetId), referenceHeight = referenceAsset ? 52 : 0;
   const [previewExtent, setPreviewExtent] = useState<{ owner: object; end: number } | null>(null);
@@ -405,7 +405,7 @@ export function Arrangement(props: Props) {
     const control = (e.target as Element).closest<HTMLElement>('button,input,select,textarea,a[href],[contenteditable]:not([contenteditable="false"]),[tabindex]');
     (control ?? e.currentTarget).focus({ preventScroll: true });
   }}>
-    <div className="track-headers" ref={trackHeaders}><div className="track-caption"><span>轨道</span><span style={{display:'flex',gap:10,alignItems:'center'}}><button type="button" aria-label="删除选中轨道" disabled={!selectedHeader||!headerDeleteCheck?.ok||!props.onTrackDelete} title={selectedHeader?`删除 ${selectedHeader.name}${selectedHeader.audioGroup?' 及全部子轨':''}，可撤销`: '请先选择轨道'} onClick={()=>selectedHeader&&props.onTrackDelete?.(selectedHeader.id)}>删除</button><button aria-label="添加轨道" title="添加轨道" onClick={props.onAddTrack}><Plus size={14} /></button></span></div>
+    <div className="track-headers" ref={trackHeaders}><div className="track-caption"><span>轨道</span><span style={{display:'flex',gap:10,alignItems:'center'}}><button type="button" aria-label="删除选中轨道" disabled={!selectedHeader||!canDeleteHeader||!props.onTrackDelete} title={selectedHeader?`删除 ${selectedHeader.name}${selectedHeader.audioGroup?' 及全部子轨':''}，可撤销`: '请先选择轨道'} onClick={()=>selectedHeader&&props.onTrackDelete?.(selectedHeader.id)}>删除</button><button aria-label="添加轨道" title="添加轨道" onClick={props.onAddTrack}><Plus size={14} /></button></span></div>
       <div className="track-header-list" ref={headers}>{referenceAsset && project.reference && <ReferenceHeader name={referenceAsset.name} reference={project.reference} ppq={project.ppq} contextKey={project.id} gestureOwner={props.gestureOwner} getGestureOwner={props.getGestureOwner} onNumberPending={props.onNumberPending} onChange={props.onReferenceChange} onRemove={props.onReferenceRemove} />}{visibleTracks.map(track => <div className={`track-header ${props.selectedTrack === track.id ? 'active' : ''}`} role="group" aria-label={`轨道 ${trackNumbers.get(track.id)} · ${track.name}`} key={track.id} data-testid="track-header" data-track-id={track.id} style={{ '--track-color': track.color } as React.CSSProperties} title="单击选择；右键打开轨道菜单；轨道焦点下 Delete 删除。鼓组轨可双击编辑预置。" tabIndex={0} onPointerDown={e=>{if(e.button===2)e.preventDefault();}} onFocus={e=>{if(e.target===e.currentTarget || (e.target as HTMLElement).classList.contains('track-name-button'))props.onTrack(track);}} onContextMenu={e=>{e.preventDefault();e.stopPropagation();showTrackMenu(track,e.clientX,e.clientY);}} onKeyDown={e=>{
         if(e.target!==e.currentTarget && !(e.target as HTMLElement).classList.contains('track-name-button'))return;
         if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){e.preventDefault();e.stopPropagation();const b=e.currentTarget.getBoundingClientRect();showTrackMenu(track,b.left,b.bottom);}

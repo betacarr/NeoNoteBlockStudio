@@ -1,3 +1,5 @@
+import { commitProjectEdit, stepEditHistory } from '../../src/core/edit-history';
+import { trackDeleteScope } from '../../src/core/track-management';
 import { projectUsesExternalAudio } from '../../src/core/audio-assist';
 import { renderNoteEvents } from '../../src/core/project';
 
@@ -10,7 +12,7 @@ import { renderNoteEvents } from '../../src/core/project';
 export function noteOnlyAppHarnessBoundaries() {
   const selectedAudioClipsRef = { current: new Set<string>() };
   return {
-    projectUsesExternalAudio, renderNoteEvents,
+    commitProjectEdit, stepEditHistory, trackDeleteScope, projectUsesExternalAudio, renderNoteEvents,
     selectedAudioClipsRef, selectedAudioClips: selectedAudioClipsRef.current,
     primaryAudioClip: '', audioSelectionIssue: '', audioCopyIssue: '',
     audioClipboard: { current: undefined },

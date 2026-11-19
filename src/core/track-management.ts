@@ -67,12 +67,20 @@ function planMove(project: Project, id: string, direction: -1 | 1, visibleIds?: 
   } catch (error) { return rejected(error); }
 }
 
+export function trackDeleteScope(project: Project, id: string) {
+  const track = project.tracks.find(item => item.id === id);
+  const children = project.tracks.filter(item => item.parentTrackId === id);
+  const affected = new Set([id, ...children.map(item => item.id)]);
+  const lockReason = track?.locked ? '所选轨道已锁定，无法删除。'
+    : children.some(item => item.locked) ? '分轨组内有锁定轨道，不能整体删除。' : '';
+  return { children, affected, lockReason };
+}
+
 function planDelete(project: Project, id: string, visibleIds?: ReadonlySet<string>): DeletePlan {
   try {
-    const index = selectedTrack(project, id, visibleIds);
-    if (project.tracks[index].locked) throw new Error('所选轨道已锁定，无法删除。');
-    const removedIds = new Set([id,...project.tracks.filter(t=>t.parentTrackId===id).map(t=>t.id)]);
-    if(project.tracks.some(t=>removedIds.has(t.id)&&t.locked))throw new Error('分轨组内有锁定轨道，不能整体删除。');
+    selectedTrack(project, id, visibleIds);
+    const { affected: removedIds, lockReason } = trackDeleteScope(project, id);
+    if (lockReason) throw new Error(lockReason);
     const removedRegions = project.regions.filter(region => removedIds.has(region.trackId));
     const regions = project.regions.filter(region => !removedIds.has(region.trackId));
     const unreferenced = new Set(removedRegions.map(region => region.patternId));
@@ -114,7 +122,6 @@ export function inspectTrackDelete(project: Project, id: string, visibleIds?: Re
 export function deleteTrack(project: Project, id: string, visibleIds?: ReadonlySet<string>): TrackDeleteResult | undefined {
   const plan = planDelete(project, id, visibleIds); if (!plan.ok) return;
   applyProjection(project, plan.projection);
-  if (project.audioClips) project.audioClips = project.audioClips.filter(c => c.trackId !== id);
   return plan.result;
 }
 

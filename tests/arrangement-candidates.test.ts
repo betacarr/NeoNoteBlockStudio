@@ -5,7 +5,7 @@ import { createProject, newNote } from '../src/core/project';
 import { createMeterMap } from '../src/core/meter';
 import { playbackEndTick } from '../src/core/reference';
 import { filterTracks } from '../src/core/track-filter';
-import { inspectTrackDelete } from '../src/core/track-management';
+import { inspectTrackDelete, trackDeleteScope } from '../src/core/track-management';
 import type { Project } from '../src/core/types';
 import { ArrangementNoteCache } from '../src/ui/arrangement-note-cache';
 import { regionPreviewGeometry } from '../src/ui/arrangement-preview';
@@ -83,7 +83,7 @@ function arrangementFixture(project = arrangementProject(), initialProps: Partia
   };
   const decoration = () => null;
   const dependencies = { useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderArrangementElement: element, ArrangementNoteCache: ObservedCache,
-    playbackEndTick, filterTracks, inspectTrackDelete, regionPreviewGeometry: measuredGeometry, regionDragPreview, arrangementTrackAt, ArrangementGroupGesture, captureEditorPointer, startHorizontalEdgeScroll, startVerticalEdgeScroll, ResizeObserver: ResizeObserverStub,
+    playbackEndTick, filterTracks, inspectTrackDelete, trackDeleteScope, regionPreviewGeometry: measuredGeometry, regionDragPreview, arrangementTrackAt, ArrangementGroupGesture, captureEditorPointer, startHorizontalEdgeScroll, startVerticalEdgeScroll, ResizeObserver: ResizeObserverStub,
     window: view, LockSimple: decoration, Plus: decoration, InstrumentBlock: decoration, ReferenceHeader: decoration, ReferenceLane: decoration,
     requestAnimationFrame: view.requestAnimationFrame, cancelAnimationFrame: view.cancelAnimationFrame };
   const components = Function(...Object.keys(dependencies), `${componentCode}\nreturn {Arrangement,RegionClip,MiniNotes};`)(...Object.values(dependencies));

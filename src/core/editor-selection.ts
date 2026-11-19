@@ -1,3 +1,4 @@
+import { filterTracks } from './track-filter';
 import type { Note, Pattern, Project, Region, Track } from './types';
 
 export interface EditorSelection {
@@ -59,4 +60,29 @@ export function normalizeEditorSelection(project: Project, selection: Readonly<E
     noteIds: notes.map(note => note.id),
     focus: selection.focus,
   };
+}
+
+export function selectionAfterTrackDelete(before: Project, after: Project, saved: EditorSelection, removedTrackId: string, filter: string): EditorSelection {
+  const rows = new Map(before.tracks.map((item, index) => [item.id, index])), origin = rows.get(removedTrackId) ?? 0;
+  const visible = new Set(filterTracks(after.tracks, filter).map(item => item.id));
+  const nearest = (ids: ReadonlySet<string>) => {
+    let best: Track | undefined, distance = Infinity, nextSide = false;
+    for (const item of after.tracks) if (ids.has(item.id)) {
+      const row = rows.get(item.id) ?? origin, delta = Math.abs(row - origin), next = row >= origin;
+      if (delta < distance || delta === distance && next && !nextSide) { best = item; distance = delta; nextSide = next; }
+    }
+    return best;
+  };
+  const regions = new Map(after.regions.map(item => [item.id, item])), ids = (saved.regionIds ?? (saved.regionId ? [saved.regionId] : [])).filter(id => regions.has(id));
+  let primary = ids.includes(saved.regionId ?? '') ? regions.get(saved.regionId!) : undefined;
+  if (ids.length) {
+    if (!primary) {
+      const groupTracks = new Set(ids.map(id => regions.get(id)!.trackId)), visibleGroup = new Set([...groupTracks].filter(id => visible.has(id)));
+      const chosen = nearest(visibleGroup.size ? visibleGroup : groupTracks);
+      primary = ids.map(id => regions.get(id)!).find(item => item.trackId === chosen?.id);
+    }
+    return normalizeEditorSelection(after, { trackId: primary?.trackId, regionId: primary?.id, regionIds: ids, noteIds: primary?.id === saved.regionId ? saved.noteIds : [], focus: saved.focus });
+  }
+  const chosen = nearest(visible.size ? visible : new Set(after.tracks.map(item => item.id))), first = after.regions.find(item => item.trackId === chosen?.id);
+  return normalizeEditorSelection(after, { trackId: chosen?.id, regionId: first?.id, regionIds: first ? [first.id] : [], noteIds: [], focus: saved.focus });
 }

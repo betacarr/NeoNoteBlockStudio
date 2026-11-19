@@ -1,3 +1,5 @@
+import { commitProjectEdit, stepEditHistory, type HistoryEntry } from '../core/edit-history';
+import { executeTrackDelete } from '../core/track-delete-command';
 import { appendAudioResult, ARRANGEMENT_AUDIO_FORMATS, AUDIO_DROP_MAX_BYTES, mergeAudioAssets } from '../core/audio-clips';
 import { APP_NAME, APP_VERSION } from '../core/app-identity';
 import { availableAppearance } from '../core/appearance';
@@ -35,7 +37,7 @@ import { moveRegion } from '../core/region-transfer';
 import { applyRegionGroupMove, deleteRegionGroup, duplicateRegionGroup, type RegionMove } from '../core/region-batch';
 import { inspectRegionSplit, splitRegionGroup } from '../core/region-split';
 import { filterTracks } from '../core/track-filter';
-import { inspectTrackMove, moveTrackInView, inspectTrackDelete, deleteTrack, allocateTrackMidiChannel } from '../core/track-management';
+import { inspectTrackMove, moveTrackInView, trackDeleteScope, allocateTrackMidiChannel } from '../core/track-management';
 import { commandForShortcut, displayShortcut, inspectShortcuts, isShortcutInput, isShortcutPreset, isTransportSpace, SHORTCUT_COMMANDS, shortcutForEvent, textEditingCommands } from '../core/shortcuts';
 import type { Asset, AudioClip, DelayEffect, Diagnostic, Note, Pattern, Preferences, Project, Region, SampleLibrary, Track } from '../core/types';
 import { Arrangement } from './Arrangement';
@@ -94,7 +96,7 @@ export function App() {
   const numberEditOwner = useRef({ project, generation: 0 });
   const noteRangePreview = useRef<{ token: object; owner: object; base: Project; project: Project } | undefined>(undefined);
   const savedSnapshot = useRef<Project | undefined>(project);
-  const history = useRef<{ label: string; project: Project; selection: EditorSelection }[]>([]), future = useRef<{ label: string; project: Project; selection: EditorSelection }[]>([]);
+  const history = useRef<HistoryEntry[]>([]), future = useRef<HistoryEntry[]>([]);
   const [revision, setRevision] = useState(0), [dirty, setDirty] = useState(false), [filePath, setFilePath] = useState<string>();
   const numberDrafts = useRef(new Set<string>()), [hasNumberDraft, setHasNumberDraft] = useState(false);
   const [hasHeldRecording, setHasHeldRecording] = useState(false);
@@ -268,12 +270,10 @@ export function App() {
   }
   function commit(label: string, change: (p: Project) => void, preserveNumberDraft = false) {
     const previous = projectRef.current;
-    const changed = produce(previous, draft => { change(draft); });
-    if (changed === previous) return;
-    const next = produce(changed, draft => { draft.modifiedAt = new Date().toISOString(); });
+    const next = commitProjectEdit(history, future, previous, selectionSnapshot, label, change);
+    if (next === previous) return;
     const owner = numberEditOwner.current;
     numberEditOwner.current = { project: next, generation: owner.generation + (preserveNumberDraft && owner.project === previous ? 0 : 1) };
-    history.current.push({ label, project: previous, selection: selectionSnapshot(previous) }); if (history.current.length > 80) history.current.shift(); future.current = [];
     projectRef.current = next; setProject(next); setDirty(true); setRevision(v => v + 1);
   }
   const changeTrack = (id: string, patch: Partial<Track>) => commit('调整轨道', p => { const t = p.tracks.find(t => t.id === id); if (t) Object.assign(t, patch); });
@@ -806,16 +806,14 @@ export function App() {
   }
   function undo() {
     if (playbackMode === 'native-compare') stop(); else finishHeld.current();
-    const entry = history.current.pop(); if (!entry) return;
-    future.current.push({ label: entry.label, project: projectRef.current, selection: selectionSnapshot() });
+    const entry = stepEditHistory(history, future, projectRef.current, selectionSnapshot); if (!entry) return;
     numberEditOwner.current = { project: entry.project, generation: numberEditOwner.current.generation + 1 };
     projectRef.current = entry.project; setProject(entry.project); restoreSelection(entry.project, entry.selection);
     setDirty(entry.project !== savedSnapshot.current); setRevision(v => v + 1); setMessage(`撤销：${entry.label}`);
   }
   function redo() {
     if (playbackMode === 'native-compare') stop(); else finishHeld.current();
-    const entry = future.current.pop(); if (!entry) return;
-    history.current.push({ label: entry.label, project: projectRef.current, selection: selectionSnapshot() });
+    const entry = stepEditHistory(future, history, projectRef.current, selectionSnapshot); if (!entry) return;
     numberEditOwner.current = { project: entry.project, generation: numberEditOwner.current.generation + 1 };
     projectRef.current = entry.project; setProject(entry.project); restoreSelection(entry.project, entry.selection);
     setDirty(entry.project !== savedSnapshot.current); setRevision(v => v + 1); setMessage(`重做：${entry.label}`);
@@ -1088,10 +1086,10 @@ export function App() {
   function trackControlState(value: Project, id: string, filter: string) {
     const current = value.tracks.find(item => item.id === id), visible = filterTracks(value.tracks, filter), index = visible.findIndex(item => item.id === id);
     const hidden = !!current && index < 0, issue = !current ? '请选择轨道。' : hidden ? '当前轨道被筛选隐藏，请先显示当前轨道。' : '';
-    const children=value.tracks.filter(t=>t.parentTrackId===id),affected=new Set([id,...children.map(t=>t.id)]);
+    const { children, affected, lockReason } = trackDeleteScope(value, id);
     const count = current ? value.regions.filter(r=>affected.has(r.trackId)).length+(value.audioClips??[]).filter(c=>affected.has(c.trackId)).length : 0;
     return { hidden, upIssue: issue || (index <= 0 ? '当前轨道已是第一条可见轨道。' : ''), downIssue: issue || (index === visible.length - 1 ? '当前轨道已是最后一条可见轨道。' : ''),
-      deleteIssue: issue || (current?.locked ? '当前轨道已锁定，请先解锁。' : ''), deleteDescription: current ? (current.audioGroup ? `删除分轨组“${current.name}”及其 ${children.length} 条子轨、${count} 个片段；可撤销恢复。` : `删除“${current.name}”及其 ${count} 个片段；可撤销恢复。`) : '请选择轨道。' };
+      deleteIssue: issue || lockReason, deleteDescription: current ? (current.audioGroup ? `删除分轨组“${current.name}”及其 ${children.length} 条子轨、${count} 个片段；可撤销恢复。` : `删除“${current.name}”及其 ${count} 个片段；可撤销恢复。`) : '请选择轨道。' };
   }
   function moveCurrentTrack(direction: -1 | 1) {
     const target = clipboardCommandTarget('轨道排序'); if (!target) return;
@@ -1104,44 +1102,22 @@ export function App() {
       if (projectRef.current !== target.snapshot) setMessage(`已${direction < 0 ? '上移' : '下移'}当前轨道。`);
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
   }
-  function selectionAfterTrackDelete(before: Project, after: Project, saved: EditorSelection, removedTrackId: string, filter: string): EditorSelection {
-    const rows = new Map(before.tracks.map((item, index) => [item.id, index])), origin = rows.get(removedTrackId) ?? 0;
-    const visible = new Set(filterTracks(after.tracks, filter).map(item => item.id));
-    const nearest = (ids: ReadonlySet<string>) => {
-      let best: Track | undefined, distance = Infinity, nextSide = false;
-      for (const item of after.tracks) if (ids.has(item.id)) {
-        const row = rows.get(item.id) ?? origin, delta = Math.abs(row - origin), next = row >= origin;
-        if (delta < distance || delta === distance && next && !nextSide) { best = item; distance = delta; nextSide = next; }
-      }
-      return best;
-    };
-    const regions = new Map(after.regions.map(item => [item.id, item])), ids = (saved.regionIds ?? (saved.regionId ? [saved.regionId] : [])).filter(id => regions.has(id));
-    let primary = ids.includes(saved.regionId ?? '') ? regions.get(saved.regionId!) : undefined;
-    if (ids.length) {
-      if (!primary) {
-        const groupTracks = new Set(ids.map(id => regions.get(id)!.trackId)), visibleGroup = new Set([...groupTracks].filter(id => visible.has(id)));
-        const chosen = nearest(visibleGroup.size ? visibleGroup : groupTracks);
-        primary = ids.map(id => regions.get(id)!).find(item => item.trackId === chosen?.id);
-      }
-      return normalizeEditorSelection(after, { trackId: primary?.trackId, regionId: primary?.id, regionIds: ids, noteIds: primary?.id === saved.regionId ? saved.noteIds : [], focus: saved.focus });
-    }
-    const chosen = nearest(visible.size ? visible : new Set(after.tracks.map(item => item.id))), first = after.regions.find(item => item.trackId === chosen?.id);
-    return normalizeEditorSelection(after, { trackId: chosen?.id, regionId: first?.id, regionIds: first ? [first.id] : [], noteIds: [], focus: saved.focus });
-  }
   function deleteCurrentTrack(explicitId?: string) {
-    const target = clipboardCommandTarget('删除轨道'); if (!target) return;
     try {
-      const id = explicitId ?? target.targetTrackId; if (!id) { setMessage('请选择轨道。'); return; }
-      const visible = new Set(filterTracks(target.snapshot.tracks, target.filter).map(item => item.id));
-      const inspected = inspectTrackDelete(target.snapshot, id, visible); if (!inspected.ok) { setMessage(inspected.reason); return; }
-      if (!target.current()) return;
-      const saved = selectionSnapshot(target.snapshot), name = target.snapshot.tracks.find(item => item.id === id)?.name;
-      commit('删除轨道', next => { deleteTrack(next, id, visible); });
-      if (projectRef.current === target.snapshot) return;
-      const afterSelection=selectionAfterTrackDelete(target.snapshot, projectRef.current, saved, id, target.filter);
-      restoreSelection(projectRef.current, afterSelection);
-      if(explicitId)requestAnimationFrame(()=>{const header=[...document.querySelectorAll<HTMLElement>('[data-testid="track-header"]')].find(n=>n.dataset.trackId===afterSelection.trackId);(header??document.querySelector<HTMLElement>('.arrangement'))?.focus();});
-      setMessage(`已删除轨道“${name}”，可撤销恢复。`);
+      const result = executeTrackDelete(() => clipboardCommandTarget('删除轨道'), explicitId, {
+        selectionSnapshot, restoreSelection,
+        commit(label, change) { commit(label, change); return projectRef.current; },
+      });
+      if (!result.ok) {
+        if (result.reason) setMessage(result.reason);
+        return;
+      }
+      if (explicitId) requestAnimationFrame(() => {
+        const header = [...document.querySelectorAll<HTMLElement>('[data-testid="track-header"]')]
+          .find(node => node.dataset.trackId === result.selection.trackId);
+        (header ?? document.querySelector<HTMLElement>('.arrangement'))?.focus();
+      });
+      setMessage(`已删除轨道“${result.name}”，可撤销恢复。`);
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
   }
   function createRegion(trackId: string, tick: number) {
