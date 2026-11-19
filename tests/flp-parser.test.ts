@@ -93,7 +93,7 @@ describe('FLP confirmed record layouts and raw source identity', () => {
   it('maps 193 to explicit pattern names and does not confuse 231 display-group names', () => {
     const result = readFlp(fixture({ patternExtra: [event(193, unicode('旋律\0')), event(231, unicode('Display group\0')), num(65, 4, 2), event(193, unicode('低音\0')), event(224, note({ key: 48 }))] }));
     expect(result.patternNames).toEqual({ 1: '旋律', 4: '低音' }); expect(result.patterns[4][0].key).toBe(48); expect(result.metadata.event_counts).toMatchObject({ 193: 2, 231: 1 });
-    expect(() => readFlp(fixture({ patternExtra: [event(193, unicode('A')), event(193, unicode('B'))] }))).toThrow('冲突名称');
+    expect(readFlp(fixture({ patternExtra: [event(193, unicode('A')), event(193, unicode('B'))] })).patternNames).toEqual({ 1: 'B' });
     const unspecified = readFlp(file([event(199, ascii('26.1.1\0')), num(156, 120000, 4), event(193, unicode('Unknown'))], 0));
     expect(unspecified.patternNames).toBeUndefined(); expect(unspecified.issues).toContainEqual(expect.stringContaining('未猜测名称归属'));
   });
@@ -202,62 +202,66 @@ describe('FLP corruption, ambiguous layouts and bounded allocation', () => {
     expect(() => readFlp(new Uint8Array(size))).toThrow(FlpError);
   });
 
-  it('rejects chunk mismatches and non-project files', () => {
-    const damaged = fixture(); damaged[14] = 0; expect(() => readFlp(damaged)).toThrow('数据长度');
-    const wrongLength = fixture(); new DataView(wrongLength.buffer).setUint32(18, 0, true); expect(() => readFlp(wrongLength)).toThrow('数据长度');
-    const wrongType = fixture(); new DataView(wrongType.buffer).setUint16(8, 1, true); expect(() => readFlp(wrongType)).toThrow('完整 FLP');
-    const wrongHeader = fixture(); new DataView(wrongHeader.buffer).setUint32(4, 7, true); expect(() => readFlp(wrongHeader)).toThrow('文件头');
+  it('recognizes the FLdt chunk and reads available events despite stale lengths and nonstandard type', () => {
+    const damaged = fixture(); damaged[14] = 0; expect(() => readFlp(damaged)).toThrow('FLdt');
+    const bytes = fixture(), header = new DataView(bytes.buffer);
+    header.setUint32(4, 8, true); header.setUint32(18, 0, true); header.setUint16(8, 1, true);
+    expect(readFlp(bytes).patterns[1]).toHaveLength(1);
   });
 
-  it.each(['19.0', '27.1', '26', '26.a', '26.1\0.0', '26.-1', '9007199254740992.0'])('refuses unknown or malformed version %s', version => {
-    expect(() => readFlp(fixture({ version }))).toThrow(FlpError);
+  it.each(['19.0', '27.1', '26', '26.a', '26.1.0'])('recovers notes from unlisted version %s', version => {
+    expect(readFlp(file([event(199, ascii(version)), event(224, note())])).patterns[1][0].key).toBe(66);
   });
 
-  it('requires exactly one version before the version-dependent event 172', () => {
-    expect(() => readFlp(file([num(156, 120000, 4)]))).toThrow('工程版本');
-    expect(() => readFlp(fixture({ endExtra: [event(199, ascii('26.1.1\0'))] }))).toThrow('重复');
-    expect(() => readFlp(file([num(172, 1, 4), event(199, ascii('26.1.1\0')), num(156, 120000, 4)]))).toThrow('版本之前');
-    expect(() => readFlp(fixture({ version: '25.2.4.4960', stride: 80 }))).toThrow('event 172');
+  it('reads version-independent notes with missing, duplicate and late version fields', () => {
+    expect(readFlp(file([event(224, note())])).patterns[1]).toHaveLength(1);
+    expect(readFlp(fixture({ endExtra: [event(199, ascii('26.1.1'))] })).patterns[1]).toHaveLength(1);
+    expect(readFlp(file([num(172, 1, 4), event(199, ascii('26.1.1')), event(224, note())])).patterns[1]).toHaveLength(1);
+    expect(readFlp(fixture({ version: '25.2.4.4960', stride: 80 })).clips[0].position).toBe(192);
   });
 
-  it.each([Uint8Array.of(203), Uint8Array.of(203, 128), Uint8Array.of(203, 128, 128, 128, 128, 128), Uint8Array.of(203, 127), Uint8Array.of(65, 1)])('rejects truncated or unterminated event data %j', bytes => {
-    expect(() => readFlp(file([event(199, ascii('26.1.1\0')), bytes]))).toThrow(FlpError);
+  it.each([Uint8Array.of(203), Uint8Array.of(203, 128), Uint8Array.of(203, 128, 128, 128, 128, 128), Uint8Array.of(203, 127), Uint8Array.of(65, 1)])('keeps complete notes preceding a truncated event %j', tail => {
+    const result = readFlp(fixture({ endExtra: [tail] }));
+    expect(result.patterns[1]).toHaveLength(1); expect(result.warnings.length).toBeGreaterThan(0);
   });
 
-  it('rejects malformed UTF-16 rather than replacing bytes, and enforces note/levels/controllers lengths', () => {
-    expect(() => readFlp(fixture({ names: [event(203, Uint8Array.of(1))] }))).toThrow('UTF-16');
-    expect(() => readFlp(fixture({ names: [event(203, Uint8Array.of(0, 216))] }))).toThrow('UTF-16');
-    expect(() => readFlp(fixture({ notes: new Uint8Array(23) }))).toThrow('24 字节');
-    expect(() => readFlp(fixture({ channelExtra: [event(219, new Uint8Array(11))] }))).toThrow('Levels');
-    expect(() => readFlp(fixture({ patternExtra: [event(223, new Uint8Array(11))] }))).toThrow('控制事件');
+  it('isolates malformed text, controller tails and short channel levels from complete notes', () => {
+    const result = readFlp(fixture({ names: [event(203, Uint8Array.of(0, 216))], notes: join([note(), Uint8Array.of(0)]),
+      channelExtra: [event(219, new Uint8Array(11))], patternExtra: [event(223, new Uint8Array(11))] }));
+    expect(result.channels[0]).toMatchObject({ name: '�', pan: 6400 });
+    expect(result.patterns[1]).toHaveLength(1);
+    expect(result.warnings).toContainEqual(expect.stringContaining('24 字节'));
+    const truncated = readFlp(file([join([Uint8Array.of(224, 48), note(), Uint8Array.of(0)])]));
+    expect(truncated.patterns[1]).toHaveLength(1);
   });
 
-  it('rejects duplicate channels, mismatched counts and conflicting track states', () => {
-    expect(() => readFlp(fixture({ channelExtra: [num(64, 0, 2)] }))).toThrow('重复通道');
-    const bytes = fixture(); new DataView(bytes.buffer).setUint16(10, 2, true); expect(() => readFlp(bytes)).toThrow('通道数');
-    expect(() => readFlp(fixture({ endExtra: [event(238, track(66, 0))] }))).toThrow('冲突静音');
-    expect(() => readFlp(fixture({ trackSize: 48 }))).toThrow('轨道描述布局');
-    expect(() => readFlp(fixture({ endExtra: [event(238, track(66, 2, 2))] }))).toThrow('静音状态');
+  it('merges duplicate channel records and isolates invalid track metadata', () => {
+    const bytes = fixture({ channelExtra: [num(64, 0, 2)], endExtra: [event(238, track(66, 0)), event(238, track(66, 2, 2))] });
+    new DataView(bytes.buffer).setUint16(10, 9, true);
+    expect(readFlp(bytes)).toMatchObject({ tracks: { 1: false }, channels: { 0: { name: '玻璃 pling' } } });
+    expect(readFlp(fixture({ trackSize: 48 })).clips).toHaveLength(1);
   });
 
-  it('rejects missing/conflicting legacy tempos and invalid BPM/PPQ rather than guessing defaults', () => {
-    expect(() => readFlp(fixture({ tempos: [] }))).toThrow('唯一速度');
-    expect(() => readFlp(fixture({ tempos: [num(66, 120, 2), num(66, 90, 2)] }))).toThrow('唯一速度');
-    expect(() => readFlp(fixture({ tempos: [num(156, 0, 4)] }))).toThrow('PPQ 或速度');
-    const bytes = fixture(); new DataView(bytes.buffer).setUint16(12, 9601, true); expect(() => readFlp(bytes)).toThrow('PPQ 或速度');
-    expect(() => readFlp(fixture({ endExtra: [num(17, 0, 1)] }))).toThrow('拍号分子');
+  it('uses available timing or documented defaults', () => {
+    expect(readFlp(fixture({ tempos: [] })).metadata.tempo_source).toBe('default');
+    expect(readFlp(fixture({ tempos: [num(66, 100, 2), num(66, 90, 2)] })).bpm).toBe(100);
+    expect(readFlp(fixture({ tempos: [num(156, 0, 4), num(66, 90, 2)] })).bpm).toBe(90);
+    const bytes = fixture({ endExtra: [num(17, 0, 1)] }); new DataView(bytes.buffer).setUint16(12, 0, true);
+    expect(readFlp(bytes)).toMatchObject({ ppq: 96, beatsBar: 4 });
   });
 
-  it('rejects both unrecognized and genuinely ambiguous playlist layouts', () => {
-    expect(() => readFlp(fixture({ playlist: new Uint8Array(72) }))).toThrow('唯一确认');
+  it('isolates undecodable playlists without losing the source patterns', () => {
     const ambiguous = new Uint8Array(240), data = new DataView(ambiguous.buffer);
     for (const at of [0, 60, 80, 120, 160, 180]) { data.setUint16(at + 4, 20480, true); data.setUint16(at + 6, 20481, true); }
-    expect(() => readFlp(fixture({ playlist: ambiguous }))).toThrow('候选 [60, 80]');
+    for (const playlist of [new Uint8Array(72), ambiguous]) {
+      const result = readFlp(fixture({ playlist }));
+      expect(result.clips).toEqual([]); expect(result.patterns[1]).toHaveLength(1);
+    }
   });
 
   it('preflights byte/note/clip limits before allocating their parsed objects', () => {
     expect(() => readFlp(new Uint8Array(128 * 1024 * 1024 + 1))).toThrow('128 MiB');
-    expect(() => readFlp(file([event(199, ascii('26.' + '1.'.repeat(1000) + '1'))]))).toThrow('版本字段过长');
+    expect(readFlp(file([event(199, ascii('26.' + '1.'.repeat(1000) + '1'))])).version.length).toBeLessThanOrEqual(128);
     const oversizedNotes = new Uint8Array(2000001 * 24);
     expect(() => readFlp(file([event(199, ascii('26.1.1\0')), num(156, 120000, 4), event(224, oversizedNotes)]))).toThrow('音符超过 200 万');
     const manyClips = new Uint8Array(100001 * 32), data = new DataView(manyClips.buffer);

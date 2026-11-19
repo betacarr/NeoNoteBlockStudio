@@ -39,25 +39,25 @@ function fixture(options: { channels?: InputChannel[]; patterns?: Record<number,
   const body = cat(chunks), header = new Uint8Array(22), view = new DataView(header.buffer); header.set(new TextEncoder().encode('FLhd')); view.setUint32(4, 6, true); view.setUint16(10, channels.length, true); view.setUint16(12, 96, true); header.set(new TextEncoder().encode('FLdt'), 14); view.setUint32(18, body.length, true);
   return cat([header, body]);
 }
-const choicesFor = (plan: Awaited<ReturnType<typeof prepareFlpImport>>) => plan.channels.map(row => ({ id: row.id, instrumentId: row.instrumentId, baselineMidi: row.baselineMidi, confirmed: true, selected: row.selected }));
+const choicesFor = (plan: Awaited<ReturnType<typeof prepareFlpImport>>) => plan.channels.map(row => ({ id: row.id, instrumentId: row.instrumentId, baselineMidi: row.baselineMidi, selected: row.selected }));
 const PLING_HASH = 'd7e3638d4c0fba4614f24ba94d6380935ae2341536d76989e44f00ffd94a1459';
 const allChoices = (plan: Awaited<ReturnType<typeof prepareFlpImport>>) => choicesFor(plan).map(choice => ({ ...choice, instrumentId: choice.instrumentId || 'harp', selected: true }));
 
 describe('FLP import review and sampler calibration', () => {
-  it('owns source bytes, hashes the actual payload, counts source and active notes and never falls back for an unknown name', async () => {
+  it('owns source bytes, hashes the actual payload, counts source and active notes and defaults unknown names to harp', async () => {
     const bytes = fixture({ channels: [{ name: 'Mystery' }, { name: 'flute', enabled: false }, { name: 'Plugin', kind: 2 }], patterns: { 1: [{}, { position: 400 }, { channel: 1 }, { channel: 2 }] } });
     const original = bytes.slice(), plan = await prepareFlpImport(bytes, 'source.flp');
     expect(plan.sourceSha256).toBe(createHash('sha256').update(original).digest('hex'));
-    expect(plan.channels.map(row => [row.id, row.noteCount, row.activeNoteCount, row.selected, row.instrumentId, row.verified])).toEqual([[0, 2, 1, true, '', false], [1, 1, 0, false, 'flute', false], [2, 1, 1, false, '', false]]);
+    expect(plan.channels.map(row => [row.id, row.noteCount, row.activeNoteCount, row.selected, row.instrumentId, row.verified])).toEqual([[0, 2, 1, true, 'harp', false], [1, 1, 0, false, 'flute', false], [2, 1, 1, true, 'harp', false]]);
     bytes[0] = 0; expect(plan.bytes).toEqual(original); expect(plan.bytes).not.toBe(bytes);
-    const choices = choicesFor(plan); expect(() => importFlp(plan, choices, { acknowledgeWarnings: true })).toThrow('有效');
-    choices[0].instrumentId = 'bell'; expect(importFlp(plan, choices, { acknowledgeWarnings: true }).project.tracks[0].instrumentId).toBe('bell');
+    const choices = choicesFor(plan); choices[2].selected = false; expect(importFlp(plan, choices).project.tracks.length).toBeGreaterThan(0);
+    choices[0].instrumentId = 'bell'; expect(importFlp(plan, choices).project.tracks[0].instrumentId).toBe('bell');
   });
 
-  it('treats aliases and copy suffixes only as suggestions requiring manual confirmation', async () => {
+  it('treats aliases and copy suffixes as editable suggestions', async () => {
     const plan = await prepareFlpImport(fixture({ channels: [{ name: ' DBASS #2 ' }, { name: 'unrelated harp sound' }], patterns: { 1: [{}, { channel: 1 }] } }), 'aliases.flp');
-    expect(plan.channels.map(row => [row.instrumentId, row.verified])).toEqual([['bass', false], ['', false]]);
-    expect(flpChannelChoiceError(plan, { ...choicesFor(plan)[0], confirmed: false })).toContain('确认');
+    expect(plan.channels.map(row => [row.instrumentId, row.verified])).toEqual([['bass', false], ['harp', false]]);
+    expect(flpChannelChoiceError(plan, { ...choicesFor(plan)[0] })).toBeUndefined();
   });
 
   it('binds byte verification to the exact known instrument and baseline, not a filename or a later edited choice', async () => {
@@ -66,21 +66,20 @@ describe('FLP import review and sampler calibration', () => {
     expect(verified.source).toBe(first.source); expect(verified.bytes).toBe(first.bytes); expect(verified.sourceSha256).toBe(first.sourceSha256);
     expect(first.channels[0]).toMatchObject({ instrumentId: 'harp', verified: false });
     expect(verified.channels[0]).toMatchObject({ instrumentId: 'pling', baselineMidi: 66, verified: true, sampleSha256: PLING_HASH });
-    const choice = { ...choicesFor(verified)[0], confirmed: false };
+    const choice = choicesFor(verified)[0];
     expect(flpChannelChoiceError(verified, choice)).toBeUndefined();
-    expect(flpChannelChoiceError(verified, { ...choice, instrumentId: 'harp' })).toContain('确认');
-    expect(flpChannelChoiceError(verified, { ...choice, baselineMidi: 66.125 })).toContain('确认');
-    expect(flpChannelChoiceError(verified, { ...choice, baselineMidi: 66.125, confirmed: true })).toBeUndefined();
-    const manual = importFlp(verified, [{ ...choice, instrumentId: 'harp', confirmed: true }], { acknowledgeWarnings: true });
-    expect(manual.project.provenance!.metadata.channelChoices).toEqual([expect.objectContaining({ instrumentId: 'harp', verified: false, confirmed: true })]);
+    expect(flpChannelChoiceError(verified, { ...choice, instrumentId: 'harp' })).toBeUndefined();
+    expect(flpChannelChoiceError(verified, { ...choice, baselineMidi: 66.125 })).toBeUndefined();
+    const manual = importFlp(verified, [{ ...choice, instrumentId: 'harp' }]);
+    expect(manual.project.provenance!.metadata.channelChoices).toEqual([expect.objectContaining({ instrumentId: 'harp', verified: false })]);
     expect(withFlpSampleChecks(verified, { 0: { sha256: '0'.repeat(64) } }).channels[0]).toMatchObject({ instrumentId: 'harp', verified: false });
   });
 
-  it('rejects invalid choices and requires explicit warning acknowledgement', async () => {
+  it('rejects invalid user choices while accepting defaults', async () => {
     const plan = await prepareFlpImport(fixture(), 'guards.flp'), choices = choicesFor(plan);
-    expect(() => importFlp(plan, choices, { acknowledgeWarnings: false })).toThrow('确认');
-    expect(() => importFlp(plan, [], { acknowledgeWarnings: true })).toThrow('至少');
-    expect(() => importFlp(plan, [...choices, choices[0]], { acknowledgeWarnings: true })).toThrow('重复');
+    expect(importFlp(plan, choices).project.patterns.length).toBeGreaterThan(0);
+    expect(() => importFlp(plan, [])).toThrow('至少');
+    expect(() => importFlp(plan, [...choices, choices[0]])).toThrow('重复');
     expect(flpChannelChoiceError(plan, { ...choices[0], id: 999 })).toContain('不存在');
     for (const baselineMidi of [-1, 128, NaN, Infinity, -Infinity]) expect(flpChannelChoiceError(plan, { ...choices[0], baselineMidi })).toContain('有限数');
     expect(flpChannelChoiceError(plan, { ...choices[0], instrumentId: 'missing' })).toContain('有效');
@@ -91,7 +90,7 @@ describe('FLP source notes, playlist copies and explicit limitations', () => {
   it('preserves sub-cent calibration, sampler pitch, note length, linear velocity and Python pan semantics without simulating channel gain', async () => {
     const plan = await prepareFlpImport(fixture({ channels: [{ name: 'pling', root: 66, pitch: 17, fine: 2, samplerPitch: 100, pan: 9600, volume: 2345 }], patterns: { 1: [{ key: 70, fine: 121, length: 37, velocity: 128, pan: 96 }, { position: 12, key: 66, fine: 120, length: 0, velocity: 0, pan: 0 }] } }), 'parameters.flp');
     const choices = choicesFor(plan); choices[0].baselineMidi = 66.125;
-    const { project, diagnostics } = importFlp(plan, choices, { acknowledgeWarnings: true }), notes = project.patterns[0].notes;
+    const { project, diagnostics } = importFlp(plan, choices), notes = project.patterns[0].notes;
     expect(notes[0]).toMatchObject({ tick: 0, midi: 71, duration: 37, velocity: 1, pan: .5, height: 0 }); expect(notes[0].detune).toBeCloseTo(41.5, 10);
     expect(notes[1]).toMatchObject({ tick: 12, duration: 0, velocity: 0, pan: -.25 });
     expect(project.ppq).toBe(96); expect(project.tempos).toEqual([{ tick: 0, bpm: 120 }]); expect(project.tracks[0]).toMatchObject({ volume: 1, pan: 0 });
@@ -101,7 +100,7 @@ describe('FLP source notes, playlist copies and explicit limitations', () => {
 
   it('clones complete source notes independently per playlist copy while preserving half-open crops and source order', async () => {
     const plan = await prepareFlpImport(fixture({ patterns: { 1: [{ position: 96, key: 70 }, { position: 0 }, { position: 48 }, { position: 95 }, { position: 96 }] }, clips: [{ pattern: 1, position: 192, offset: 48, length: 48 }, { pattern: 1, position: 500, offset: 48, length: 48 }] }), 'copies.flp');
-    const before = structuredClone(plan), { project } = importFlp(plan, choicesFor(plan), { acknowledgeWarnings: true });
+    const before = structuredClone(plan), { project } = importFlp(plan, choicesFor(plan));
     expect(project.regions.map(region => [region.start, region.offset, region.length, region.loop])).toEqual([[192, 48, 48, false], [500, 48, 48, false]]);
     expect(project.patterns.map(pattern => pattern.notes.map(note => note.tick))).toEqual([[96, 0, 48, 95, 96], [96, 0, 48, 95, 96]]);
     expect(flattenNotes(project).map(note => note.absoluteTick)).toEqual([192, 239, 500, 547]);
@@ -113,24 +112,25 @@ describe('FLP source notes, playlist copies and explicit limitations', () => {
   it('splits by FL playlist row, channel and mute state, preserving an explicitly selected disabled sampler', async () => {
     const plan = await prepareFlpImport(fixture({ channels: [{ name: 'pling' }, { name: 'flute', enabled: false }], patterns: { 1: [{}, { channel: 1 }] }, tracks: { 1: true, 2: false }, clips: [{ pattern: 1 }, { pattern: 1, track: 2, position: 384 }] }), 'muted.flp');
     expect(plan.channels.map(row => [row.activeNoteCount, row.selected])).toEqual([[1, true], [0, false]]);
-    const { project } = importFlp(plan, allChoices(plan), { acknowledgeWarnings: true });
+    const { project } = importFlp(plan, allChoices(plan));
     expect(project.tracks.map(track => [track.instrumentId, track.muted])).toEqual([['pling', false], ['flute', true], ['pling', true], ['flute', true]]);
     expect(flattenNotes(project)).toHaveLength(1); expect(flattenNotes(project, true)).toHaveLength(4);
   });
 
-  it('preserves coincident unisons as distinct notes and rejects an empty playlist selection', async () => {
+  it('preserves coincident unisons as distinct notes and retains source notes outside the crop', async () => {
     const plan = await prepareFlpImport(fixture({ patterns: { 1: [{}, {}, { key: 70 }] } }), 'unison.flp');
-    const notes = importFlp(plan, choicesFor(plan), { acknowledgeWarnings: true }).project.patterns[0].notes;
+    const notes = importFlp(plan, choicesFor(plan)).project.patterns[0].notes;
     expect(notes.map(note => note.midi)).toEqual([66, 66, 70]); expect(new Set(notes.map(note => note.id)).size).toBe(3);
     const outside = await prepareFlpImport(fixture({ patterns: { 1: [{ position: 400 }] } }), 'outside.flp');
-    expect(() => importFlp(outside, allChoices(outside), { acknowledgeWarnings: true })).toThrow('没有有效起音');
+    const cropped = importFlp(outside, choicesFor(outside)).project;
+    expect(cropped.patterns[0].notes[0].tick).toBe(400); expect(flattenNotes(cropped)).toEqual([]);
   });
 
-  it('allows acknowledged notes-only automation and audio omissions while retaining their original evidence', async () => {
+  it('reports notes-only automation and audio omissions while retaining their original evidence', async () => {
     const controller = new Uint8Array(12), view = new DataView(controller.buffer); view.setUint32(4, 0x40000005, true); view.setInt32(8, 90000, true);
     const plan = await prepareFlpImport(fixture({ channels: [{ name: 'pling' }, { kind: 4 }, { kind: 5 }], clips: [{ pattern: 1 }, { channel: 1 }, { channel: 2 }], extra: [numberEvent(65, 1), event(223, controller)] }), 'omissions.flp');
     expect(plan.blockers).toEqual([]); expect(plan.warnings.some(warning => warning.includes('音频片段'))).toBe(true); expect(plan.warnings.some(warning => warning.includes('自动化'))).toBe(true);
-    const { project } = importFlp(plan, choicesFor(plan), { acknowledgeWarnings: true });
+    const { project } = importFlp(plan, choicesFor(plan));
     expect(project.tempos).toEqual([{ tick: 0, bpm: 120 }]); expect(project.regions).toHaveLength(1);
     expect(project.provenance!.metadata.ignored).toMatchObject({ clips: [{ channel: 1 }, { channel: 2 }], automationIssues: [expect.stringContaining('实际变速')] });
     const sourceBefore = structuredClone(plan.source);
@@ -138,63 +138,132 @@ describe('FLP source notes, playlist copies and explicit limitations', () => {
     expect(plan.source).toEqual(sourceBefore);
   });
 
-  it('keeps structural blockers fatal even after warnings and every channel are confirmed', async () => {
-    for (const extra of [[numberEvent(99, 1)], [numberEvent(11, 1)]]) {
-      const plan = await prepareFlpImport(fixture({ extra }), 'structural.flp');
-      expect(plan.blockers.length).toBeGreaterThan(0); expect(() => importFlp(plan, allChoices(plan), { acknowledgeWarnings: true })).toThrow('无法导入');
-    }
-    const flags = await prepareFlpImport(fixture({ clips: [{ pattern: 1, flags: 96 }] }), 'flags.flp');
-    expect(flags.blockers.some(blocker => blocker.includes('flags'))).toBe(true);
-  });
-
-  it('requires plugins and unsupported sampler channels to be skipped rather than confirmed into normal notes', async () => {
-    for (const channel of [{ name: 'flute', kind: 2 }, { name: 'flute', extra: [numberEvent(89, 1)] }]) {
-      const plan = await prepareFlpImport(fixture({ channels: [{ name: 'pling' }, channel], patterns: { 1: [{}, { channel: 1 }] } }), 'unsupported.flp');
-      expect(() => importFlp(plan, allChoices(plan), { acknowledgeWarnings: true })).toThrow();
-      const selected = choicesFor(plan); selected[1].selected = false;
-      const result = importFlp(plan, selected, { acknowledgeWarnings: true }); expect(result.project.tracks).toHaveLength(1);
-      expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'flp-skipped-channels' }));
+  it('applies recoverable playback settings as warnings and keeps notes from each selected channel', async () => {
+    const plan = await prepareFlpImport(fixture({ extra: [numberEvent(99, 1), numberEvent(11, 1)],
+      clips: [{ pattern: 1, flags: 96 }, { pattern: 22 }, { channel: 9 }], tracks: {},
+      channels: [{ name: 'pling' }, { name: 'flute', extra: [numberEvent(89, 1)] }], patterns: { 1: [{}, { channel: 1 }] } }), 'mixed.flp');
+    expect(plan.blockers).toEqual([]);
+    const { project, diagnostics } = importFlp(plan, choicesFor(plan));
+    expect(flattenNotes(project).map(note => note.effectiveInstrument)).toEqual(['pling', 'flute']);
+    for (const message of ['Swing', 'Arrangement', 'flags', 'Pattern 22', 'Time shift']) {
+      expect(diagnostics).toContainEqual(expect.objectContaining({ message: expect.stringContaining(message) }));
     }
   });
 
-  it('blocks slide and unknown note flags even outside the current crop, but allows that channel to be skipped', async () => {
+  it('recovers pattern-only projects, undeclared channels and zero-duration final onsets', async () => {
+    const bytes = fixture({ patterns: { 2: [{ position: 48, length: 0, channel: 9 }], 3: [{ position: 2 }] }, clips: [{ pattern: 77 }] });
+    const plan = await prepareFlpImport(bytes, 'patterns.flp');
+    const project = openNbsx(saveNbsx(importFlp(plan, choicesFor(plan)).project));
+    expect(project.regions.map(region => [region.start, region.length])).toEqual([[0, 49], [49, 26]]);
+    expect(flattenNotes(project).map(note => note.absoluteTick)).toEqual([48, 51]);
+    expect(plan.channels.find(row => row.id === 9)).toMatchObject({ selected: true, verified: false, instrumentId: 'harp' });
+    expect(base64ToBytes(project.assets[0].data!)).toEqual(bytes);
+  });
+
+  it('recovers an explicitly selected unplaced channel without adding it to the default arrangement', async () => {
+    const plan = await prepareFlpImport(fixture({ channels: [{ name: 'harp' }, { name: 'flute' }],
+      patterns: { 1: [{}], 2: [{ channel: 1, position: 10 }] }, clips: [{ pattern: 1, length: 96 }] }), 'unplaced.flp');
+    expect(importFlp(plan, choicesFor(plan)).project.regions).toHaveLength(1);
+    const recovered = importFlp(plan, allChoices(plan)).project;
+    expect(flattenNotes(recovered).map(note => [note.absoluteTick, note.effectiveInstrument])).toEqual([[0, 'harp'], [106, 'flute']]);
+  });
+
+  it('reports a project containing only audio and no editable notes', async () => {
+    const plan = await prepareFlpImport(fixture({ channels: [{ kind: 4 }], clips: [{ channel: 0 }], patterns: {} }), 'audio-only.flp');
+    expect(plan.blockers).toEqual(['未找到可转换的音符。']); expect(() => importFlp(plan, [])).toThrow('音符');
+  });
+
+  it.each([1, 2, 3])('imports actual MIDI notes from channel kind %i with adjustable default mapping', async kind => {
+    const plan = await prepareFlpImport(fixture({ channels: [{ name: 'harp' }, { name: 'flute', kind, root: 60, pitch: 25, fine: 5 }],
+      patterns: { 1: [{}, { channel: 1, position: 24, key: 64, length: 37, velocity: 96, pan: 80, fine: 121 }] },
+      clips: [{ pattern: 1, position: 192 }] }), 'midi-channel.flp', { 1: { sha256: PLING_HASH } });
+    expect(plan.channels[1]).toMatchObject({ kind, selected: true, instrumentId: 'flute', verified: false, noteCount: 1, issues: [] });
+    expect(plan.channels[1]).not.toHaveProperty('sampleSha256');
+    const choices = choicesFor(plan);
+    expect(importFlp(plan, choices).project.tracks.length).toBeGreaterThan(0);
+    choices[1] = { ...choices[1], instrumentId: 'bell', baselineMidi: 62 };
+    expect(importFlp(plan, choices).project.patterns.length).toBeGreaterThan(0);
+    const { project } = importFlp(plan, choices);
+    const imported = flattenNotes(project).find(note => note.effectiveInstrument === 'bell')!;
+    expect(imported).toMatchObject({ absoluteTick: 216, midi: 66, duration: 37, velocity: .75, effectivePan: .25 });
+    expect(imported.detune).toBeCloseTo(40);
+    const reopened = openNbsx(saveNbsx(project));
+    expect(flattenNotes(reopened).map(note => [note.absoluteTick, note.duration, note.midi, note.velocity, note.effectivePan, note.effectiveInstrument])).toEqual(
+      flattenNotes(project).map(note => [note.absoluteTick, note.duration, note.midi, note.velocity, note.effectivePan, note.effectiveInstrument]));
+  });
+
+  it('does not invent MIDI eligibility for empty plugins or audio and automation channels with note records', async () => {
+    const plan = await prepareFlpImport(fixture({ channels: [{ name: 'pling' }, { name: 'harp', kind: 2 }, { kind: 4 }, { kind: 5 }],
+      patterns: { 1: [{}, { channel: 2 }, { channel: 3 }] } }), 'not-midi.flp');
+    for (const id of [1, 2, 3]) {
+      expect(plan.channels[id].selected).toBe(false);
+      expect(flpChannelChoiceError(plan, { ...choicesFor(plan)[id], instrumentId: 'harp', selected: true })).toBeDefined();
+    }
+    expect(importFlp(plan, choicesFor(plan)).project.tracks).toHaveLength(1);
+  });
+
+  it('does not apply sampler-only audio tuning or range settings to plugin MIDI, while retaining decoded sampler tuning', async () => {
+    const sampler = new Uint8Array(168), view = new DataView(sampler.buffer);
+    view.setUint32(96, 96, true); view.setInt32(100, 1200, true); view.setFloat64(128, .25, true);
+    view.setFloat64(136, .5, true); view.setFloat64(160, .75, true);
+    for (const kind of [0, 2]) {
+      const plan = await prepareFlpImport(fixture({ channels: [{ name: 'harp', kind, root: 60, extra: [event(215, sampler)] }],
+        patterns: { 1: [{ key: 64, fine: 121 }] } }), 'sampler-settings.flp');
+      const choices = allChoices(plan); choices[0].baselineMidi = 60;
+      expect(plan.source.channels[0].issues.length).toBeGreaterThan(0);
+      if (kind === 0) expect(importFlp(plan, choices).project.patterns[0].notes[0].midi).toBe(76);
+      else {
+        expect(plan.channels[0].issues).toEqual([]);
+        const note = importFlp(plan, choices).project.patterns[0].notes[0];
+        expect(note.midi).toBe(64); expect(note.detune).toBeCloseTo(10);
+      }
+    }
+    const malformed = await prepareFlpImport(fixture({ channels: [{ kind: 2, extra: [event(215, new Uint8Array(100))] }] }), 'malformed-plugin.flp');
+    expect(importFlp(malformed, allChoices(malformed)).project.patterns[0].notes).toHaveLength(1);
+  });
+
+  it('retains flagged notes as ordinary editable notes outside the crop', async () => {
     for (const flags of [0x4008, 0x4001]) {
       const plan = await prepareFlpImport(fixture({ channels: [{ name: 'pling' }, { name: 'flute' }], patterns: { 1: [{}, { channel: 1, position: 500, flags }] } }), 'slide.flp');
-      expect(flpChannelChoiceError(plan, allChoices(plan)[1])).toBeDefined();
-      expect(importFlp(plan, choicesFor(plan), { acknowledgeWarnings: true }).project.patterns).toHaveLength(1);
+      expect(importFlp(plan, allChoices(plan)).project.patterns[1].notes[0].tick).toBe(500);
+      expect(importFlp(plan, choicesFor(plan)).project.patterns).toHaveLength(1);
     }
   });
 
   it('does not guess Play truncated notes retriggers across the left crop boundary', async () => {
     const input = { patterns: { 1: [{ position: 0, length: 96 }, { position: 48 }] }, clips: [{ pattern: 1, offset: 48, length: 48 }] };
     const plain = await prepareFlpImport(fixture(input), 'plain.flp'), retrigger = await prepareFlpImport(fixture({ ...input, extra: [numberEvent(30, 1)] }), 'retrigger.flp');
-    expect(importFlp(plain, choicesFor(plain), { acknowledgeWarnings: true }).project.patterns[0].notes).toHaveLength(2);
-    expect(() => importFlp(retrigger, choicesFor(retrigger), { acknowledgeWarnings: true })).toThrow('重触发');
+    expect(importFlp(plain, choicesFor(plain)).project.patterns[0].notes).toHaveLength(2);
+    expect(importFlp(retrigger, choicesFor(retrigger)).diagnostics).toContainEqual(expect.objectContaining({ message: expect.stringContaining('重触发') }));
   });
 
-  it('rejects actual fractional pitch outside MIDI without clipping and retains legal pitches outside vanilla note-block range', async () => {
+  it('bounds out-of-range MIDI pitches and retains legal pitches outside vanilla note-block range', async () => {
     for (const baselineMidi of [0, 127]) {
       const plan = await prepareFlpImport(fixture({ patterns: { 1: [{ key: baselineMidi === 0 ? 65 : 67 }] } }), 'range.flp'), choices = choicesFor(plan); choices[0].baselineMidi = baselineMidi;
-      expect(() => importFlp(plan, choices, { acknowledgeWarnings: true })).toThrow('未裁剪');
+      expect(importFlp(plan, choices).project.patterns[0].notes[0].midi).toBe(baselineMidi);
     }
     const plan = await prepareFlpImport(fixture({ patterns: { 1: [{ key: 79 }] } }), 'wide.flp');
-    expect(importFlp(plan, choicesFor(plan), { acknowledgeWarnings: true }).project.patterns[0].notes[0].midi).toBe(79);
+    expect(importFlp(plan, choicesFor(plan)).project.patterns[0].notes[0].midi).toBe(79);
     const choices = choicesFor(plan); choices[0].baselineMidi = 114.01;
-    expect(() => importFlp(plan, choices, { acknowledgeWarnings: true })).toThrow('未裁剪');
+    expect(importFlp(plan, choices).diagnostics).toContainEqual(expect.objectContaining({ message: expect.stringContaining('边界音高') }));
   });
 
-  it('budgets source-note copies before conversion rather than silently truncating a repeated pattern', async () => {
+  it('shares repeated patterns when independent copies exceed the project budget', async () => {
     const plan = await prepareFlpImport(fixture({ patterns: { 1: Array.from({ length: 2001 }, () => ({})) }, clips: Array.from({ length: 1000 }, () => ({ pattern: 1 })) }), 'budget.flp');
-    expect(() => importFlp(plan, choicesFor(plan), { acknowledgeWarnings: true })).toThrow('200 万');
+    const { project, diagnostics } = importFlp(plan, choicesFor(plan));
+    expect(project.patterns).toHaveLength(1); expect(project.regions).toHaveLength(1000);
+    expect(new Set(project.regions.map(region => region.patternId))).toEqual(new Set([project.patterns[0].id]));
+    expect(openNbsx(saveNbsx(project)).patterns[0].notes).toHaveLength(2001);
+    expect(diagnostics).toContainEqual(expect.objectContaining({ message: expect.stringContaining('共享') }));
     expect(plan.source.patterns[1]).toHaveLength(2001);
   });
 
   it('budgets independent copies and playlist/channel tracks against the existing project schema', async () => {
     const tooManyCopies = await prepareFlpImport(fixture({ channels: [{ name: 'pling' }, { name: 'flute' }], patterns: { 1: [{}, { channel: 1 }] }, clips: Array.from({ length: 50001 }, () => ({ pattern: 1 })) }), 'copies-limit.flp');
-    expect(() => importFlp(tooManyCopies, choicesFor(tooManyCopies), { acknowledgeWarnings: true })).toThrow('10 万');
+    expect(() => importFlp(tooManyCopies, choicesFor(tooManyCopies))).toThrow('10 万');
     const channels = Array.from({ length: 21 }, () => ({ name: 'pling' })), patterns = { 1: channels.map((_, channel) => ({ channel })) }, tracks = Object.fromEntries(Array.from({ length: 500 }, (_, index) => [index + 1, true]));
     const tooManyTracks = await prepareFlpImport(fixture({ channels, patterns, tracks, clips: Array.from({ length: 500 }, (_, index) => ({ pattern: 1, track: index + 1 })) }), 'tracks-limit.flp');
-    expect(() => importFlp(tooManyTracks, choicesFor(tooManyTracks), { acknowledgeWarnings: true })).toThrow('1 万');
+    expect(() => importFlp(tooManyTracks, choicesFor(tooManyTracks))).toThrow('1 万');
   });
 
   it('bounds review work before enumerating a large playlist/channel product', async () => {
@@ -205,8 +274,8 @@ describe('FLP source notes, playlist copies and explicit limitations', () => {
 
   it('embeds exact original FLP bytes and roundtrips the complete editable project without modifying source or choices', async () => {
     const bytes = fixture(), plan = await prepareFlpImport(bytes, 'original.flp', { 0: { sha256: PLING_HASH } });
-    const choices = choicesFor(plan).map(choice => ({ ...choice, confirmed: false })), before = structuredClone(plan), choicesBefore = structuredClone(choices);
-    const { project } = importFlp(plan, choices, { acknowledgeWarnings: true }); expect(validateProject(project)).toBe(project);
+    const choices = choicesFor(plan), before = structuredClone(plan), choicesBefore = structuredClone(choices);
+    const { project } = importFlp(plan, choices); expect(validateProject(project)).toBe(project);
     expect(project.provenance).toMatchObject({ kind: 'flp', filename: 'original.flp', metadata: { sha256: plan.sourceSha256, version: '26.1.1.5547', ppq: 96, bpm: 120 } });
     const asset = project.assets.find(asset => asset.id === project.provenance!.metadata.sourceAssetId)!;
     expect(asset.mime).toBe('application/x-fl-studio-project'); expect(base64ToBytes(asset.data!)).toEqual(bytes);
@@ -228,7 +297,7 @@ describe('local real FLP against prior independent Python raw occurrences', () =
     const plan = await prepareFlpImport(bytes, '本地验证曲目A.flp', checks);
     expect(plan.blockers).toEqual([]); expect(plan.channels.filter(row => row.selected).map(row => row.id)).toEqual([5, 6, 11, 12, 13, 14]);
     expect(plan.channels.filter(row => row.selected).every(row => row.verified)).toBe(true);
-    const { project } = importFlp(plan, choicesFor(plan).map(choice => ({ ...choice, confirmed: false })), { acknowledgeWarnings: true });
+    const { project } = importFlp(plan, choicesFor(plan));
     const catalogueText = readFileSync(sourceCatalogue, 'utf8');
     const catalogue = [...catalogueText.matchAll(/'([a-f0-9]{64})': \{'instrument_id': (\d+), 'file': '[^']+', 'sample_at_root_nbs_key': 45\}/g)];
     expect(catalogue).toHaveLength(16);

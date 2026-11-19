@@ -1,6 +1,8 @@
+import { inspectTrackDelete } from '../core/track-management';
+import { AudioRegion } from './AudioRegion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LockSimple, Plus } from '@phosphor-icons/react';
-import type { Pattern, Project, Region, Track } from '../core/types';
+import type { AudioClip, Pattern, Project, Region, ShortcutPreset, Track } from '../core/types';
 import { playbackEndTick, type WaveformPeaks } from '../core/reference';
 import type { MeterMap } from '../core/meter';
 import { filterTracks } from '../core/track-filter';
@@ -37,14 +39,30 @@ function MiniNotes({ pattern, region, color, offset, width, regionWidth, indexes
   return <canvas ref={ref} className="region-notes" style={{ left: offset, width }} />;
 }
 interface Props {
+  onTrackDelete?: (id:string)=>void;
+  audioPeaks?: Record<string, WaveformPeaks>;
+  onAudioDrop?: (files:File[], tick:number, trackId?:string)=>void;
+  onFilesDrop?: (files:File[], tick:number, trackId?:string)=>void;
+  selectedAudioClips?: ReadonlySet<string>;
+  onAudioSelect?: (ids: Set<string>, primaryId?: string) => void;
+  preset?: ShortcutPreset;
+  cycleRange?: { start: number; end: number };
+  cycleEnabled?: boolean;
+  onCycleChange?: (range: { start: number; end: number }) => void;
+  onAudioMove?: (id:string,start:number,trackId:string)=>void;
+  onAudioAction?: (clip:AudioClip,action:'split'|'mute'|'delete'|'relink'|'chords'|'tempo')=>void;
   project: Project; meter: MeterMap; snap: number; selectedRegion: string; selectedTrack: string; zoom: number; playhead: number;
   gestureOwner?: object; getGestureOwner?: () => object;
   instrumentFilter?: string;
   selectedRegions?: ReadonlySet<string>;
   onRegionSelection?: (ids: Set<string>, primaryId?: string) => void;
   onRegionGroupChange?: (changes: RegionMove[]) => void;
+  onRegionGroupCopy?: (changes: RegionMove[]) => void;
+  onRegionAction?: (region: Region, action: 'copy' | 'cut' | 'paste' | 'delete' | 'duplicate') => void;
+  onNumberPending?: (field: string, pending: boolean) => void;
   onGestureMessage?: (message: string) => void;
   onSelect: (region: Region) => void; onTrack: (track: Track) => void;
+  onTrackOpen?: (track: Track) => void;
   onTrackChange: (id: string, patch: Partial<Track>) => void;
   onRegionChange: (id: string, patch: Partial<Region>) => void;
   onTrimRegion: (id: string, edge: 'start' | 'end', tick: number) => void;
@@ -54,6 +72,7 @@ interface Props {
 }
 type Drag = {
   region: Region; x: number; scroll: number; pointer: number; edge: 'start' | 'end' | null; stop: () => void;
+  copying: boolean;
   clientX: number; clientY: number; y: number; moved: boolean; scroller?: ReturnType<typeof startHorizontalEdgeScroll>;
   scrollY: number; lastScrollTop: number; verticalScroller?: ReturnType<typeof startVerticalEdgeScroll>;
   onPreviewExtent?: (owner: object, endTick?: number) => void;
@@ -76,17 +95,21 @@ interface RegionClipProps {
   onGroupMoveStart?: (event: React.PointerEvent<HTMLDivElement>, region: Region) => void;
   onToggleSelect?: (region: Region) => void;
   onSelectOnly?: (region: Region) => void;
+  preset?: ShortcutPreset;
+  onCopy?: (changes: RegionMove[]) => void;
+  onContextMenu?: (region: Region, x: number, y: number) => void;
   isGroupGestureActive?: () => boolean;
   onSelect: Props['onSelect']; onFocus: Props['onFocus']; onRegionChange: Props['onRegionChange']; onTrimRegion: Props['onTrimRegion'];
 }
 
-function RegionClip({ pattern, region, track, tracks, trackTop, scale, meter, step, selected, selectedRegions, externalPreview, externalLabel, onMarqueeStart, onGroupMoveStart, onToggleSelect, onSelectOnly, isGroupGestureActive, scroll, left, viewportWidth, visibleLane, indexes, gestureOwner, getGestureOwner, onPreviewExtent, onTrackDropPreview, onSelect, onFocus, onRegionChange, onTrimRegion }: RegionClipProps) {
+function RegionClip({ pattern, region, track, tracks, trackTop, scale, meter, step, selected, selectedRegions, externalPreview, externalLabel, onMarqueeStart, onGroupMoveStart, onToggleSelect, onSelectOnly, preset, onCopy, onContextMenu, isGroupGestureActive, scroll, left, viewportWidth, visibleLane, indexes, gestureOwner, getGestureOwner, onPreviewExtent, onTrackDropPreview, onSelect, onFocus, onRegionChange, onTrimRegion }: RegionClipProps) {
   const drag = useRef<Drag | null>(null);
   const element = useRef<HTMLDivElement>(null);
   const current = useRef({ pattern, region, track, tracks, trackTop, scale, meter, step, scroll, gestureOwner, getGestureOwner });
   current.current = { pattern, region, track, tracks, trackTop, scale, meter, step, scroll, gestureOwner, getGestureOwner };
   const [localPreview, setPreview] = useState<TrackPreview | null>(null);
   const preview = externalPreview ?? localPreview;
+  const copying = !!preview && (externalPreview?.copying || drag.current?.copying);
   const shown = preview?.region ?? region;
   const regionWidth = Math.max(12, shown.length * scale), contentLeft = shown.start * scale + 1;
   const previewStart = Math.max(0, left - contentLeft - 2), previewEnd = Math.min(regionWidth - 2, left + viewportWidth - contentLeft + 2);
@@ -151,7 +174,9 @@ function RegionClip({ pattern, region, track, tracks, trackTop, scale, meter, st
     else if ((active.target.scroll?.scrollTop ?? 0) !== active.lastScrollTop) updatePreview(active);
   });
   useEffect(() => () => finish(false), []);
-  return <div ref={element} tabIndex={-1} data-testid="region" data-region-id={region.id} data-track-id={region.trackId} data-drop-track-id={preview?.track?.id} data-drop-blocked={preview?.blocked || undefined} className={`region ${selected ? 'selected' : ''}${preview ? ' dragging' : ''}${preview?.blocked ? ' drop-blocked' : ''}`} style={{ left: shown.start * scale, width: regionWidth, backgroundColor: preview?.track?.color ?? track.color, transform: preview?.offsetY ? `translateY(${preview.offsetY}px)` : undefined }} title="拖动移动片段到其它轨道；拖动左右手柄裁剪；Esc 取消当前拖动"
+  return <div ref={element} tabIndex={-1} data-testid="region" data-region-id={region.id} data-track-id={region.trackId} data-drop-track-id={preview?.track?.id} data-drop-blocked={preview?.blocked || undefined} data-copy-preview={copying || undefined} className={`region ${selected ? 'selected' : ''}${preview ? ' dragging' : ''}${preview?.blocked ? ' drop-blocked' : ''}`} style={{ left: shown.start * scale, width: regionWidth, backgroundColor: preview?.track?.color ?? track.color, transform: preview?.offsetY ? `translateY(${preview.offsetY}px)` : undefined, overflow: copying ? 'visible' : undefined }} title={preset === 'logic' ? '拖动移动片段；Alt / Option 拖动复制；拖动左右手柄裁剪；Esc 取消' : '拖动移动片段到其它轨道；拖动左右手柄裁剪；Esc 取消当前拖动'}
+    onContextMenu={event => { if (preset !== 'logic' || !onContextMenu) return; event.preventDefault(); event.stopPropagation(); onFocus(); if (!selected) onSelectOnly?.(region); onContextMenu(region, event.clientX, event.clientY); }}
+    onKeyDown={event => { if (preset === 'logic' && onContextMenu && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) { event.preventDefault(); const bounds = event.currentTarget.getBoundingClientRect(); onFocus(); if (!selected) onSelectOnly?.(region); onContextMenu(region, bounds.left, bounds.bottom); } }}
     onPointerDown={event => {
       if (drag.current || isGroupGestureActive?.() || getGestureOwner && getGestureOwner() !== gestureOwner) return;
       event.stopPropagation();
@@ -164,7 +189,7 @@ function RegionClip({ pattern, region, track, tracks, trackTop, scale, meter, st
       event.preventDefault();
       if (!edge && selectedRegions && selectedRegions.size > 1 && selectedRegions.has(region.id) && onGroupMoveStart) { onGroupMoveStart(event, region); return; }
       if (track.locked) return;
-      const active: Drag = { region: { ...region }, x: event.clientX, y: event.clientY, clientX: event.clientX, clientY: event.clientY, scrollY: scroll.current?.scrollTop ?? 0, lastScrollTop: scroll.current?.scrollTop ?? 0, moved: false, onPreviewExtent, onTrackDropPreview, scroll: scroll.current?.scrollLeft ?? 0, pointer: event.pointerId, edge: handle.classList.contains('region-resize') ? handle.classList.contains('region-resize-start') ? 'start' : 'end' : null, stop: () => {},
+      const active: Drag = { region: { ...region }, copying: !edge && preset === 'logic' && event.altKey && !!onCopy, x: event.clientX, y: event.clientY, clientX: event.clientX, clientY: event.clientY, scrollY: scroll.current?.scrollTop ?? 0, lastScrollTop: scroll.current?.scrollTop ?? 0, moved: false, onPreviewExtent, onTrackDropPreview, scroll: scroll.current?.scrollLeft ?? 0, pointer: event.pointerId, edge: handle.classList.contains('region-resize') ? handle.classList.contains('region-resize-start') ? 'start' : 'end' : null, stop: () => {},
         target: { region, patternId: pattern.id, notes: pattern.notes, sourceLength: pattern.length, trackId: track.id, scale, meter, step, owner: gestureOwner, scroll: scroll.current, element: event.currentTarget, tracks, trackTop } };
       drag.current = active;
       const stop = captureEditorPointer(event.currentTarget, event.pointerId, () => finish());
@@ -207,19 +232,34 @@ function RegionClip({ pattern, region, track, tracks, trackTop, scale, meter, st
       if (!valid(active) || next.blocked) return;
       if (next.region.start !== active.region.start || next.region.length !== active.region.length || next.region.trackId !== active.region.trackId) {
         if (active.edge) onTrimRegion(region.id, active.edge, tick);
+        else if (active.copying) onCopy?.([{ id: region.id, start: next.region.start, trackId: next.region.trackId }]);
         else onRegionChange(region.id, { start: next.region.start, ...(next.region.trackId !== active.region.trackId ? { trackId: next.region.trackId } : {}) });
       }
     }}
     onPointerCancel={event => { if (drag.current?.pointer === event.pointerId) finish(); }} onLostPointerCapture={event => { if (drag.current?.pointer === event.pointerId) finish(); }}>
+    {copying && <div data-testid="region-copy-origin" aria-hidden="true" style={{ position: 'absolute', left: (region.start - shown.start) * scale, top: -(preview?.offsetY ?? 0), width: Math.max(12, region.length * scale), height: 44, background: track.color, border: '1px dashed #def8e8', borderRadius: 4, opacity: .6, pointerEvents: 'none', overflow: 'hidden' }}><span className="region-label">{pattern.name}</span></div>}
     {(visibleLane || !!preview?.track) && previewEnd > previewStart && <MiniNotes pattern={pattern} region={shown} color={track.color} offset={previewStart} width={previewEnd - previewStart} regionWidth={regionWidth - 2} indexes={indexes} prepend={preview?.prepend} />}
     <span className="region-label">{pattern.name}{shown.loop ? ' ↻' : ''}</span><span className="region-resize region-resize-start" title="调整片段开始边界" /><span className="region-resize" title="调整片段结束边界" />
-    {preview && !drag.current?.edge && (!externalPreview || externalLabel) && <span className="region-drop-label" role="status">{externalLabel ?? (preview.blocked ? preview.track ? '目标轨道已锁定' : '请移回音符轨道' : `→ ${preview.track?.name}`)}</span>}
+    {preview && !drag.current?.edge && (!externalPreview || externalLabel) && <span className="region-drop-label" role="status">{externalLabel ?? (preview.blocked ? preview.track ? '目标轨道已锁定' : '请移回音符轨道' : `${copying ? '复制 ' : ''}→ ${preview.track?.name}`)}</span>}
   </div>;
 }
 
 export function Arrangement(props: Props) {
+  const [trackMenu,setTrackMenu]=useState<{id:string;x:number;y:number;owner:Project}>();
+  const trackMenuElement=useRef<HTMLDivElement>(null);
+  const closeTrackMenu=()=>{const id=trackMenu?.id;setTrackMenu(undefined);const header=[...document.querySelectorAll<HTMLElement>('[data-testid="track-header"]')].find(n=>n.dataset.trackId===id);header?.focus();};
+  const showTrackMenu=(track:Track,x:number,y:number)=>{props.onTrack(track);setAudioMenu(undefined);setRegionMenu(undefined);setTrackMenu({id:track.id,x:Math.max(4,Math.min(x,window.innerWidth-265)),y:Math.max(4,Math.min(y,window.innerHeight-220)),owner:props.project});};
+  useEffect(()=>{if(!trackMenu)return;const outside=(e:PointerEvent)=>{if(!trackMenuElement.current?.contains(e.target as Node))setTrackMenu(undefined);};document.addEventListener('pointerdown',outside);const frame=requestAnimationFrame(()=>(trackMenuElement.current?.querySelector<HTMLElement>('button:not([disabled])')??trackMenuElement.current)?.focus());return()=>{document.removeEventListener('pointerdown',outside);cancelAnimationFrame(frame);};},[trackMenu]);
+  useEffect(()=>setTrackMenu(undefined),[props.project,props.instrumentFilter]);
+  const [audioMenu,setAudioMenu]=useState<{clip:AudioClip;x:number;y:number;processing?:boolean}>();
+  const [regionMenu, setRegionMenu] = useState<{ region: Region; x: number; y: number }>();
+  useEffect(() => { if (!regionMenu) return; const close = () => setRegionMenu(undefined); const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }; window.addEventListener('click', close); window.addEventListener('keydown', key, true); return () => { window.removeEventListener('click', close); window.removeEventListener('keydown', key, true); }; }, [regionMenu]);
+  useEffect(() => { setRegionMenu(undefined); setAudioMenu(undefined); }, [props.project]);
+  const showRegionMenu = (region: Region, x: number, y: number) => { setAudioMenu(undefined); setRegionMenu({ region, x: Math.max(0, Math.min(x, window.innerWidth - 245)), y: Math.max(0, Math.min(y, window.innerHeight - 230)) }); };
+  useEffect(()=>{if(!audioMenu)return;const close=()=>setAudioMenu(undefined);const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}};window.addEventListener('click',close);window.addEventListener('keydown',key,true);return()=>{window.removeEventListener('click',close);window.removeEventListener('keydown',key,true);};},[audioMenu]);
+  const showAudioMenu=(clip:AudioClip,x:number,y:number)=>{setRegionMenu(undefined);setAudioMenu({clip,x:Math.max(0,Math.min(x,window.innerWidth-245)),y:Math.max(0,Math.min(y,window.innerHeight-310))});};
   const { project, zoom, meter } = props, scale = zoom / project.ppq, end = playbackEndTick(project, props.referencePeaks?.duration);
-  const visibleTracks = useMemo(() => filterTracks(project.tracks, props.instrumentFilter ?? ''), [project.tracks, props.instrumentFilter]);
+  const visibleTracks = useMemo(() => filterTracks(project.tracks, props.instrumentFilter ?? '').filter(t=>!project.tracks.find(p=>p.id===t.parentTrackId)?.audioGroup?.collapsed), [project.tracks, props.instrumentFilter]);
   const trackNumbers = useMemo(() => new Map(project.tracks.map((track, index) => [track.id, index + 1])), [project.tracks]);
   const previewIndexes = useRef<ArrangementNoteCache | null>(null);
   if (!previewIndexes.current) previewIndexes.current = new ArrangementNoteCache();
@@ -234,6 +274,9 @@ export function Arrangement(props: Props) {
     }
     return grouped;
   }, [project.regions]);
+  const selectedHeader=visibleTracks.find(t=>t.id===props.selectedTrack);
+  const headerDeleteCheck=selectedHeader?{ok:!selectedHeader.locked&&!project.tracks.some(t=>t.parentTrackId===selectedHeader.id&&t.locked)}:undefined;
+  const menuDeleteCheck=useMemo(()=>trackMenu?inspectTrackDelete(project,trackMenu.id,new Set(visibleTracks.map(t=>t.id))):undefined,[project,trackMenu?.id,visibleTracks]);
   const referenceAsset = project.assets.find(asset => asset.id === project.reference?.assetId), referenceHeight = referenceAsset ? 52 : 0;
   const [previewExtent, setPreviewExtent] = useState<{ owner: object; end: number } | null>(null);
   const [trackDrop, setTrackDrop] = useState<{ owner: object; trackId?: string; blocked: boolean } | null>(null);
@@ -244,11 +287,12 @@ export function Arrangement(props: Props) {
   const onPreviewExtent = (owner: object, endTick?: number) => setPreviewExtent(previous => endTick === undefined
     ? previous?.owner === owner ? null : previous
     : previous?.owner === owner && previous.end === endTick ? previous : { owner, end: endTick });
-  const lastEvent = project.timeSignatures.reduce((last, event) => Math.max(last, event.tick), project.tempos.reduce((last, event) => Math.max(last, event.tick), Math.max(end, previewExtent?.end ?? 0)));
+  const lastEvent = project.timeSignatures.reduce((last, event) => Math.max(last, event.tick), project.tempos.reduce((last, event) => Math.max(last, event.tick), Math.max(end, previewExtent?.end ?? 0, props.cycleRange?.end ?? 0)));
   const extent = meter.at(meter.at(lastEvent).barEnd).barEnd;
   const scroll = useRef<HTMLDivElement>(null), headers = useRef<HTMLDivElement>(null);
   const trackHeaders = useRef<HTMLDivElement>(null);
-  const ruler = useRef<HTMLDivElement>(null), rulerDrag = useRef<{ pointer: number; x: number } | null>(null), rulerAnimation = useRef(0);
+  const ruler = useRef<HTMLDivElement>(null), rulerDrag = useRef<{ pointer: number; x: number; originX: number; anchor: number; kind: 'seek' | 'cycle'; project: Project; meter: MeterMap; scale: number; step: number; owner?: object; stop: () => void } | null>(null), rulerAnimation = useRef(0);
+  const [cyclePreview, setCyclePreview] = useState<{ start: number; end: number }>();
   const current = useRef(props); current.current = props;
   const [viewport, setViewport] = useState({ left: 0, top: 0, width: 900, height: 230 });
   const syncViewport = () => {
@@ -293,9 +337,9 @@ export function Arrangement(props: Props) {
   const step = props.snap ? project.ppq * 4 / props.snap : 1;
   const selectedRegionIds = props.selectedRegions ?? new Set(props.selectedRegion ? [props.selectedRegion] : []);
   const groupContext = useRef<ArrangementGestureContext>({ project, tracks: visibleTracks, selected: selectedRegionIds, primary: props.selectedRegion,
-    scale, meter, step, trackTop: 26 + referenceHeight, scroll: scroll.current, owner: props.gestureOwner, liveOwner: props.getGestureOwner });
+    scale, meter, step, trackTop: 26 + referenceHeight, scroll: scroll.current, owner: props.gestureOwner, liveOwner: props.getGestureOwner, preset: props.preset, copyAllowed: !!props.onRegionGroupCopy });
   groupContext.current = { project, tracks: visibleTracks, selected: selectedRegionIds, primary: props.selectedRegion, scale, meter, step,
-    trackTop: 26 + referenceHeight, scroll: scroll.current, owner: props.gestureOwner, liveOwner: props.getGestureOwner };
+    trackTop: 26 + referenceHeight, scroll: scroll.current, owner: props.gestureOwner, liveOwner: props.getGestureOwner, preset: props.preset, copyAllowed: !!props.onRegionGroupCopy };
   const groupGesture = useRef<ArrangementGroupGesture | null>(null);
   if (!groupGesture.current) groupGesture.current = new ArrangementGroupGesture({
     read: () => ({ ...groupContext.current, scroll: scroll.current }),
@@ -305,6 +349,7 @@ export function Arrangement(props: Props) {
     },
     select: (ids, primary) => current.current.onRegionSelection?.(ids, primary),
     commit: changes => current.current.onRegionGroupChange?.(changes),
+    copy: changes => current.current.onRegionGroupCopy?.(changes),
     message: message => current.current.onGestureMessage?.(message),
   });
   useLayoutEffect(() => { groupGesture.current!.refresh(); });
@@ -325,26 +370,53 @@ export function Arrangement(props: Props) {
     const p = current.current, pixels = p.zoom / p.project.ppq;
     p.onSeek(Math.max(0, p.meter.snap((clientX - ruler.current.getBoundingClientRect().left) / pixels, p.snap ? p.project.ppq * 4 / p.snap : 1)));
   };
+  const rulerTick = (clientX: number) => {
+    const p = current.current, pixels = p.zoom / p.project.ppq;
+    return Math.min(1e12, Math.max(0, p.meter.snap((clientX - ruler.current!.getBoundingClientRect().left) / pixels, p.snap ? p.project.ppq * 4 / p.snap : 1)));
+  };
+  const rulerValid = (active: NonNullable<typeof rulerDrag.current>) => {
+    const p = current.current;
+    return p.project === active.project && p.meter === active.meter && p.zoom / p.project.ppq === active.scale && (p.snap ? p.project.ppq * 4 / p.snap : 1) === active.step
+      && p.gestureOwner === active.owner && (!p.getGestureOwner || p.getGestureOwner() === active.owner);
+  };
+  const updateRuler = (clientX: number) => {
+    const active = rulerDrag.current; if (!active) return;
+    if (!rulerValid(active)) { finishRuler(); return; }
+    if (active.kind === 'seek') seekRuler(clientX);
+    else { const tick = rulerTick(clientX), start = Math.min(active.anchor, tick, 1e12 - 1); setCyclePreview({ start, end: Math.min(1e12, Math.max(start + 1, active.anchor, tick)) }); }
+  };
   const animateRuler = () => {
     rulerAnimation.current = 0;
     const active = rulerDrag.current, element = scroll.current;
     if (!active || !element) return;
     const bounds = element.getBoundingClientRect(), distance = active.x < bounds.left + 24 ? -Math.min(18, (bounds.left + 24 - active.x) * .45) : active.x > bounds.right - 24 ? Math.min(18, (active.x - bounds.right + 24) * .45) : 0;
-    if (distance) { const previous = element.scrollLeft; element.scrollLeft += distance; if (element.scrollLeft !== previous) seekRuler(active.x); }
+    if (distance) { const previous = element.scrollLeft; element.scrollLeft += distance; if (element.scrollLeft !== previous) updateRuler(active.x); }
     rulerAnimation.current = requestAnimationFrame(animateRuler);
   };
-  const finishRuler = () => { rulerDrag.current = null; cancelAnimationFrame(rulerAnimation.current); rulerAnimation.current = 0; };
-  useEffect(() => () => cancelAnimationFrame(rulerAnimation.current), []);
-  return <div className="arrangement" tabIndex={0} role="region" aria-label="编曲区" onFocus={props.onFocus} onPointerDownCapture={e => {
+  const finishRuler = () => { const active = rulerDrag.current; rulerDrag.current = null; setCyclePreview(undefined); cancelAnimationFrame(rulerAnimation.current); rulerAnimation.current = 0; active?.stop(); };
+  useLayoutEffect(() => { const active = rulerDrag.current; if (active && !rulerValid(active)) finishRuler(); });
+  useEffect(() => () => { const active = rulerDrag.current; rulerDrag.current = null; cancelAnimationFrame(rulerAnimation.current); active?.stop(); }, []);
+  const displayedCycle = cyclePreview ?? props.cycleRange;
+  return <div className="arrangement" onDragOver={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect='copy';}}} onDrop={e=>{const drop=props.onFilesDrop??props.onAudioDrop;if(!drop)return;e.preventDefault();e.stopPropagation();const el=scroll.current;if(!el)return;const bounds=el.getBoundingClientRect();if(e.clientX<bounds.left||e.clientX>bounds.right){const files=Array.from(e.dataTransfer.files);if(props.onFilesDrop&&files.some(file=>/\.(nbsx|nbs|mid|midi|flp)$/i.test(file.name))){drop(files,props.playhead);return;}props.onGestureMessage?.('请拖到编曲时间线或其下方空白区域。');return;}const tick=Math.max(0,meter.snap((e.clientX-bounds.left+el.scrollLeft)/scale,step));const lane=(e.target as Element).closest('[data-track-id]');drop(Array.from(e.dataTransfer.files),tick,lane?.getAttribute('data-track-id')??undefined);}} tabIndex={0} role="region" aria-label="编曲区" onFocus={props.onFocus} onPointerDownCapture={e => {
+    if(e.button!==0)return;
     props.onFocus();
     // Keep native controls focused, including controls that prevent pointer defaults.
     // Empty lanes, regions and the ruler transfer focus away from inspector inputs.
     const control = (e.target as Element).closest<HTMLElement>('button,input,select,textarea,a[href],[contenteditable]:not([contenteditable="false"]),[tabindex]');
     (control ?? e.currentTarget).focus({ preventScroll: true });
   }}>
-    <div className="track-headers" ref={trackHeaders}><div className="track-caption"><span>轨道</span><button aria-label="添加轨道" title="添加轨道" onClick={props.onAddTrack}><Plus size={14} /></button></div>
-      <div className="track-header-list" ref={headers}>{referenceAsset && project.reference && <ReferenceHeader name={referenceAsset.name} reference={project.reference} ppq={project.ppq} onChange={props.onReferenceChange} onRemove={props.onReferenceRemove} />}{visibleTracks.map(track => <div className={`track-header ${props.selectedTrack === track.id ? 'active' : ''}`} role="group" aria-label={`轨道 ${trackNumbers.get(track.id)} · ${track.name}`} key={track.id} data-testid="track-header" data-track-id={track.id} style={{ '--track-color': track.color } as React.CSSProperties} onClick={() => props.onTrack(track)}>
-        <span className="track-number">{String(trackNumbers.get(track.id)).padStart(2, '0')}</span><span className="track-color" /><InstrumentBlock instrumentId={track.instrumentId} size={24} /><div className="track-info"><strong><button type="button" className="track-name-button" aria-label={`选择轨道 ${track.name}`} aria-pressed={props.selectedTrack === track.id} style={{ padding: 0, border: 0, borderRadius: 0, background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} onClick={event => { event.stopPropagation(); props.onTrack(track); }}>{track.name}</button></strong><div className="track-buttons"><button className={track.muted ? 'on' : ''} onClick={e => { e.stopPropagation(); props.onTrackChange(track.id, { muted: !track.muted }); }} title="静音">M</button><button className={track.solo ? 'solo on' : ''} onClick={e => { e.stopPropagation(); props.onTrackChange(track.id, { solo: !track.solo }); }} title="独奏">S</button><button className={track.locked ? 'on' : ''} onClick={e => { e.stopPropagation(); props.onTrackChange(track.id, { locked: !track.locked }); }} title="锁定"><LockSimple size={10} /></button><span>{instrumentsById.get(track.instrumentId)?.name}</span></div></div>
+    <div className="track-headers" ref={trackHeaders}><div className="track-caption"><span>轨道</span><span style={{display:'flex',gap:10,alignItems:'center'}}><button type="button" aria-label="删除选中轨道" disabled={!selectedHeader||!headerDeleteCheck?.ok||!props.onTrackDelete} title={selectedHeader?`删除 ${selectedHeader.name}${selectedHeader.audioGroup?' 及全部子轨':''}，可撤销`: '请先选择轨道'} onClick={()=>selectedHeader&&props.onTrackDelete?.(selectedHeader.id)}>删除</button><button aria-label="添加轨道" title="添加轨道" onClick={props.onAddTrack}><Plus size={14} /></button></span></div>
+      <div className="track-header-list" ref={headers}>{referenceAsset && project.reference && <ReferenceHeader name={referenceAsset.name} reference={project.reference} ppq={project.ppq} contextKey={project.id} gestureOwner={props.gestureOwner} getGestureOwner={props.getGestureOwner} onNumberPending={props.onNumberPending} onChange={props.onReferenceChange} onRemove={props.onReferenceRemove} />}{visibleTracks.map(track => <div className={`track-header ${props.selectedTrack === track.id ? 'active' : ''}`} role="group" aria-label={`轨道 ${trackNumbers.get(track.id)} · ${track.name}`} key={track.id} data-testid="track-header" data-track-id={track.id} style={{ '--track-color': track.color } as React.CSSProperties} title="单击选择；右键打开轨道菜单；轨道焦点下 Delete 删除。鼓组轨可双击编辑预置。" tabIndex={0} onPointerDown={e=>{if(e.button===2)e.preventDefault();}} onFocus={e=>{if(e.target===e.currentTarget || (e.target as HTMLElement).classList.contains('track-name-button'))props.onTrack(track);}} onContextMenu={e=>{e.preventDefault();e.stopPropagation();showTrackMenu(track,e.clientX,e.clientY);}} onKeyDown={e=>{
+        if(e.target!==e.currentTarget && !(e.target as HTMLElement).classList.contains('track-name-button'))return;
+        if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){e.preventDefault();e.stopPropagation();const b=e.currentTarget.getBoundingClientRect();showTrackMenu(track,b.left,b.bottom);}
+        else if((e.key==='Delete'||e.key==='Backspace')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey){e.preventDefault();e.stopPropagation();if(e.repeat)return;props.onTrackDelete?.(track.id);}
+      }} onClick={e => {props.onTrack(track);if(e.target===e.currentTarget)e.currentTarget.focus();}} onDoubleClick={event => {
+        const control = (event.target as Element).closest('button,input,select,textarea,a,[role="slider"]');
+        if (control && !control.classList.contains('track-name-button')) return;
+        if (!track.drumPresetId || track.locked) return;
+        event.preventDefault(); event.stopPropagation(); props.onTrackOpen?.(track);
+      }}>
+        <span className="track-number">{String(trackNumbers.get(track.id)).padStart(2, '0')}</span><span className="track-color" />{track.kind==='audio'?<span className="audio-track-icon" title={track.audioGroup?'分轨汇总组':'音频轨道'}>{track.audioGroup?<button aria-label={track.audioGroup.collapsed?'展开分轨组':'折叠分轨组'} onClick={e=>{e.stopPropagation();props.onTrackChange(track.id,{audioGroup:{...track.audioGroup!,collapsed:!track.audioGroup!.collapsed}});}}>{track.audioGroup.collapsed?'▸':'▾'}</button>:'〰'}</span>:<InstrumentBlock instrumentId={track.instrumentId} size={24} />}<div className="track-info"><strong><button type="button" className="track-name-button" aria-label={`选择轨道 ${track.name}`} aria-pressed={props.selectedTrack === track.id} style={{ padding: 0, border: 0, borderRadius: 0, background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} onClick={event => { event.stopPropagation(); props.onTrack(track); }}>{track.name}</button></strong><div className="track-buttons"><button className={track.muted ? 'on' : ''} onClick={e => { e.stopPropagation(); props.onTrackChange(track.id, { muted: !track.muted }); }} title="静音">M</button><button className={track.solo ? 'solo on' : ''} onClick={e => { e.stopPropagation(); props.onTrackChange(track.id, { solo: !track.solo }); }} title="独奏">S</button><button className={track.locked ? 'on' : ''} onClick={e => { e.stopPropagation(); props.onTrackChange(track.id, { locked: !track.locked }); }} title="锁定"><LockSimple size={10} /></button><span>{track.kind==='audio'?(track.audioGroup?'分轨汇总':track.parentTrackId?'↳ 分轨子轨':'音频'):instrumentsById.get(track.instrumentId)?.name}</span></div></div>
         <div className="mini-meter"><i style={{ width: `${track.muted ? 0 : track.volume * 70}%`, background: track.color }} /></div>
       </div>)}</div>
       <button className="add-track" onClick={props.onAddTrack}><Plus size={13} /> 添加轨道</button>
@@ -354,14 +426,38 @@ export function Arrangement(props: Props) {
       onPointerCancel={event => groupGesture.current!.pointerCancel(event.pointerId)} onLostPointerCapture={event => groupGesture.current!.pointerCancel(event.pointerId)}>
       <div className="arrangement-content" tabIndex={-1} onPointerDown={event => { if (event.target === event.currentTarget) beginMarquee(event); }} style={{ width, minWidth: '100%', height: visibleTracks.length * 52 + referenceHeight + 26 }}>
         <svg className="arrangement-grid" aria-hidden="true" style={{ left, width: viewport.width, maxWidth: `calc(100% - ${left}px)`, height: 'calc(100% - 26px)' }}>{marks.map(mark => <line key={mark.tick} className={mark.kind} x1={mark.tick * scale - left + .5} x2={mark.tick * scale - left + .5} y1="0" y2="100%" />)}</svg>
-        <div className="arrangement-ruler" ref={ruler} aria-label="编曲时间标尺：按住并拖动定位" onPointerDown={e => { if (e.button !== 0 || rulerDrag.current) return; e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); rulerDrag.current = { pointer: e.pointerId, x: e.clientX }; seekRuler(e.clientX); rulerAnimation.current = requestAnimationFrame(animateRuler); }} onPointerMove={e => { const active = rulerDrag.current; if (active?.pointer === e.pointerId) { active.x = e.clientX; seekRuler(e.clientX); } }} onPointerUp={e => { if (rulerDrag.current?.pointer !== e.pointerId) return; seekRuler(e.clientX); finishRuler(); if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId); }} onPointerCancel={finishRuler} onLostPointerCapture={finishRuler}>{marks.map(mark => <span key={mark.tick} className={mark.kind} data-tick={mark.tick} data-bar={mark.bar} title={mark.signature ? `${mark.label} · ${mark.signature}` : meter.format(mark.tick)} style={{ left: mark.tick * scale }}>{mark.kind === 'bar' ? mark.label : ''}{mark.signature && (meter.at(mark.tick).barEnd - mark.tick) * scale > 70 && <em className="meter-change">{mark.signature}</em>}</span>)}</div>
+        <div className="arrangement-ruler" ref={ruler} aria-label="编曲时间标尺：下方拖动定位，上方拖动设置循环范围" title="上方 10 像素拖出局部循环；下方定位播放头；Esc 取消拖动"
+          onPointerDown={e => {
+            if (e.button !== 0 || rulerDrag.current) return;
+            e.preventDefault();
+            const kind = props.onCycleChange && e.clientY - e.currentTarget.getBoundingClientRect().top < 10 ? 'cycle' : 'seek';
+            const active = { pointer: e.pointerId, x: e.clientX, originX: e.clientX, anchor: rulerTick(e.clientX), kind: kind as 'seek' | 'cycle', project, meter, scale, step, owner: props.gestureOwner, stop: () => {} };
+            rulerDrag.current = active;
+            const stop = captureEditorPointer(e.currentTarget, e.pointerId, finishRuler);
+            if (rulerDrag.current !== active) { stop(); return; }
+            active.stop = stop; updateRuler(e.clientX); rulerAnimation.current = requestAnimationFrame(animateRuler);
+          }}
+          onPointerMove={e => { const active = rulerDrag.current; if (active?.pointer === e.pointerId) { active.x = e.clientX; updateRuler(e.clientX); } }}
+          onPointerUp={e => {
+            const active = rulerDrag.current; if (!active || active.pointer !== e.pointerId) return;
+            if (!rulerValid(active)) { finishRuler(); return; }
+            if (active.kind === 'seek') { updateRuler(e.clientX); finishRuler(); return; }
+            if(Math.abs(e.clientX-active.originX)<4 || rulerTick(e.clientX)===active.anchor){const tick=rulerTick(e.clientX);finishRuler();if(rulerValid(active))current.current.onSeek(tick);return;}
+            const tick = rulerTick(e.clientX), start = Math.min(active.anchor, tick, 1e12 - 1), range = { start, end: Math.min(1e12, Math.max(start + 1, active.anchor, tick)) };
+            finishRuler(); if (rulerValid(active)) current.current.onCycleChange?.(range);
+          }}
+          onPointerCancel={e => { if (rulerDrag.current?.pointer === e.pointerId) finishRuler(); }} onLostPointerCapture={e => { if (rulerDrag.current?.pointer === e.pointerId) finishRuler(); }}>
+          {displayedCycle && <i data-testid="arrangement-cycle-range" aria-label={`循环范围 ${meter.format(displayedCycle.start)} 至 ${meter.format(displayedCycle.end)}`} style={{ position: 'absolute', left: displayedCycle.start * scale, width: Math.max(1, (displayedCycle.end - displayedCycle.start) * scale), top: 0, height: 10, background: cyclePreview || props.cycleEnabled ? '#e1ba4b' : '#84784f', opacity: cyclePreview || props.cycleEnabled ? .9 : .5, border: '1px solid #f5d986', pointerEvents: 'none' }} />}
+          {marks.map(mark => <span key={mark.tick} className={mark.kind} data-tick={mark.tick} data-bar={mark.bar} title={mark.signature ? `${mark.label} · ${mark.signature}` : meter.format(mark.tick)} style={{ left: mark.tick * scale }}>{mark.kind === 'bar' ? mark.label : ''}{mark.signature && (meter.at(mark.tick).barEnd - mark.tick) * scale > 70 && <em className="meter-change">{mark.signature}</em>}</span>)}
+        </div>
         {referenceAsset && <ReferenceLane project={project} name={referenceAsset.name} peaks={props.referencePeaks} meter={meter} step={step} scale={scale} scroll={scroll} left={left} width={viewport.width} gestureOwner={props.gestureOwner} getGestureOwner={props.getGestureOwner} onPreviewExtent={onPreviewExtent} onChange={props.onReferenceChange} onSeek={props.onSeek} />}
-        {visibleTracks.map((track, index) => <div className={`arrangement-lane ${track.muted ? 'muted' : ''}${dropTarget?.trackId === track.id ? dropTarget.blocked ? ' track-drop-blocked' : ' track-drop-target' : ''}`} tabIndex={-1} key={track.id} data-track-id={track.id} title="拖动空白框选片段；Shift 点击片段增减选择；Ctrl 从任意位置框选；双击空白创建片段" onPointerDown={event => { if (event.target === event.currentTarget) beginMarquee(event); }} onDoubleClick={e => { if (e.target !== e.currentTarget || track.locked) return; const bounds = e.currentTarget.getBoundingClientRect(); props.onCreateRegion(track.id, meter.barSnap((e.clientX - bounds.left) / scale, 'floor')); }}>
+        {visibleTracks.map((track, index) => <div className={`arrangement-lane ${track.muted ? 'muted' : ''}${dropTarget?.trackId === track.id ? dropTarget.blocked ? ' track-drop-blocked' : ' track-drop-target' : ''}`} tabIndex={-1} key={track.id} data-track-id={track.id} title="拖动空白框选片段；Shift 点击片段增减选择；Ctrl 从任意位置框选；双击空白创建片段" onPointerDown={event => { if (event.target === event.currentTarget) beginMarquee(event); }} onDoubleClick={e => { if (e.target !== e.currentTarget || track.locked || track.kind==='audio') return; const bounds = e.currentTarget.getBoundingClientRect(); props.onCreateRegion(track.id, meter.barSnap((e.clientX - bounds.left) / scale, 'floor')); }}>
+          {(project.audioClips??[]).filter(c=>c.trackId===track.id).map(clip=><AudioRegion key={clip.id} project={project} clip={clip} scale={scale} viewportLeft={left} viewportWidth={viewport.width} meter={meter} step={step} selected={props.selectedAudioClips?.has(clip.id)} peaks={props.audioPeaks?.[clip.assetId]} onSelect={additive=>{if(!props.onAudioSelect){props.onTrack(track);return;}const ids=new Set(additive?props.selectedAudioClips:[]);if(additive&&ids.has(clip.id))ids.delete(clip.id);else ids.add(clip.id);props.onAudioSelect(ids,ids.has(clip.id)?clip.id:ids.values().next().value);}} onMove={(id,start,target)=>props.onAudioMove?.(id,start,target)} onMenu={showAudioMenu}/>)}
           {(regionsByTrack.get(track.id) ?? []).map(region => {
             const pattern = patternsById.get(region.patternId); if (!pattern) return null;
             const laneTop = 26 + referenceHeight + index * 52;
             return <RegionClip key={region.id} pattern={pattern} region={region} track={track} tracks={visibleTracks} trackTop={26 + referenceHeight} scale={scale} meter={meter} step={step} selected={shownSelection.has(region.id)} selectedRegions={selectedRegionIds}
-              externalPreview={groupPreview?.regions?.get(region.id)} externalLabel={groupPreview?.kind === 'move' && region.id === props.selectedRegion ? groupPreview.message ?? `移动 ${selectedRegionIds.size} 个片段` : undefined}
+              preset={props.preset} onCopy={props.onRegionGroupCopy} onContextMenu={props.onRegionAction ? showRegionMenu : undefined} externalPreview={groupPreview?.regions?.get(region.id)} externalLabel={groupPreview?.kind === 'move' && region.id === props.selectedRegion ? groupPreview.message ?? `移动 ${selectedRegionIds.size} 个片段` : undefined}
               isGroupGestureActive={() => groupGesture.current!.busy} onMarqueeStart={props.onRegionSelection ? beginMarquee : undefined}
               onToggleSelect={props.onRegionSelection ? toggleRegion : undefined} onSelectOnly={props.onRegionSelection ? region => props.onRegionSelection!(new Set([region.id]), region.id) : undefined}
               onGroupMoveStart={props.onRegionGroupChange ? (event, region) => groupGesture.current!.startMove(event, region) : undefined}
@@ -371,8 +467,19 @@ export function Arrangement(props: Props) {
         {groupPreview?.box && <div className="arrangement-selection-box" data-testid="region-marquee" style={groupPreview.box} />}
         {groupPreview?.message && <div className="arrangement-group-status" role="status">{groupPreview.message}</div>}
         <div className="arrangement-playhead" style={{ left: props.playhead * scale }}><i /></div>
-        {!visibleTracks.length ? <div className="arrangement-empty" role="status" style={{ top: 26 + referenceHeight + 16 }}>{props.instrumentFilter ? '没有使用所选音色的轨道' : '尚无轨道，请添加轨道'}</div> : !project.regions.length && <div className="arrangement-empty">双击轨道空白处创建片段</div>}
+        {!props.instrumentFilter && <div className="audio-drop-zone" style={{top:visibleTracks.length*52+referenceHeight+30}} data-testid="audio-drop-zone">拖入 WAV / FLAC / OGG / MP3 新建音频轨 · 单文件最多 64 MB · 保持工程速度</div>}
+        {!visibleTracks.length ? <div className="arrangement-empty" role="status" style={{ top: 26 + referenceHeight + 16 }}>{props.instrumentFilter ? '没有使用所选音色的轨道' : '尚无轨道，请添加轨道'}</div> : !project.regions.length && !project.audioClips?.length && <div className="arrangement-empty">双击轨道空白处创建片段</div>}
       </div>
     </div>
+    {trackMenu && (()=>{const track=project.tracks.find(t=>t.id===trackMenu.id);if(!track||!menuDeleteCheck)return null;const children=project.tracks.filter(t=>t.parentTrackId===track.id),inspection=menuDeleteCheck,clips=project.audioClips?.filter(c=>c.trackId===track.id)??[];
+      return <div ref={trackMenuElement} tabIndex={-1} className="audio-region-menu track-context-menu" data-glass-surface="menu" role="menu" aria-label={`轨道菜单 ${track.name}`} style={{left:trackMenu.x,top:trackMenu.y,width:260}} onPointerDown={e=>e.stopPropagation()} onContextMenu={e=>e.preventDefault()} onKeyDown={e=>{e.stopPropagation();const buttons=[...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])')],i=buttons.indexOf(document.activeElement as HTMLButtonElement);if(e.key==='Escape'){e.preventDefault();closeTrackMenu();}else if(e.key==='Tab')setTrackMenu(undefined);else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();buttons[(i+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}}}>
+      <strong title={track.name}>轨道：{track.name}</strong>
+      {track.drumPresetId&&<button role="menuitem" disabled={track.locked} onClick={()=>{setTrackMenu(undefined);props.onTrackOpen?.(track);}}>编辑鼓组预置…</button>}
+      {clips.length===1&&<button role="menuitem" onClick={()=>{setTrackMenu(undefined);showAudioMenu(clips[0],trackMenu.x,trackMenu.y);}}>片段处理…</button>}
+      <button role="menuitem" disabled={!inspection.ok||!props.onTrackDelete} title={inspection.ok?'可撤销，保留磁盘音频':inspection.reason} onClick={()=>{if(current.current.project!==trackMenu.owner)return;setTrackMenu(undefined);props.onTrackDelete?.(track.id);}}>{track.audioGroup?`删除分轨组及 ${children.length} 条子轨`:'删除轨道'}</button>
+      <small>{track.audioGroup?'同时删除全部子轨及其片段。':'删除此轨道及其片段。'}磁盘资源保留，可撤销。{!inspection.ok&&inspection.reason}</small>
+      </div>;})()}
+    {audioMenu && <div className="audio-region-menu" data-glass-surface="menu" role="menu" aria-label={`音频片段菜单 ${audioMenu.clip.name}`} style={{left:audioMenu.x,top:audioMenu.y}} onClick={e=>e.stopPropagation()}><strong title={audioMenu.clip.name}>{audioMenu.clip.name}</strong><button role="menuitem" onClick={()=>setAudioMenu({...audioMenu,processing:!audioMenu.processing})}>处理 ▸</button>{audioMenu.processing&&<><button role="menuitem" disabled={project.tracks.find(t=>t.id===audioMenu.clip.trackId)?.locked} onClick={()=>{props.onAudioAction?.(audioMenu.clip,'split');setAudioMenu(undefined);}}>分轨分析…</button><button role="menuitem" onClick={()=>{props.onAudioAction?.(audioMenu.clip,'chords');setAudioMenu(undefined);}}>分析和弦与速度…</button></>}<button role="menuitem" onClick={()=>{props.onAudioAction?.(audioMenu.clip,'mute');setAudioMenu(undefined);}}>{audioMenu.clip.muted?'取消片段静音':'静音片段'}</button><button role="menuitem" onClick={()=>{props.onAudioAction?.(audioMenu.clip,'relink');setAudioMenu(undefined);}}>重新定位音频素材…</button><button role="menuitem" onClick={()=>{props.onAudioAction?.(audioMenu.clip,'delete');setAudioMenu(undefined);}}>删除片段</button><small>位置 {meter.format(audioMenu.clip.start)} · {audioMenu.clip.durationSeconds.toFixed(2)} 秒。仅处理此片段可见范围，不影响同轨其他片段。</small></div>}
+    {regionMenu && <div className="audio-region-menu" data-glass-surface="menu" role="menu" aria-label={`片段菜单 ${patternsById.get(regionMenu.region.patternId)?.name ?? ''}`} style={{left:regionMenu.x,top:regionMenu.y}} onClick={event=>event.stopPropagation()}><strong>{patternsById.get(regionMenu.region.patternId)?.name}</strong>{([['copy','复制片段'],['cut','剪切片段'],['paste','在播放头粘贴'],['duplicate','独立复制'],['delete','删除所选片段']] as const).map(([action,label])=><button key={action} role="menuitem" disabled={action!=='copy'&&!!project.tracks.find(track=>track.id===regionMenu.region.trackId)?.locked} onClick={()=>{props.onRegionAction?.(regionMenu.region,action);setRegionMenu(undefined);}}>{label}</button>)}</div>}
   </div>;
 }

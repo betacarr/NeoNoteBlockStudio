@@ -7,7 +7,7 @@ New files have `format: "nbsx"` and `version: 2`. The reader migrates version-1 
 ## Musical model
 
 - `ppq`: integer ticks per quarter note. MIDI import preserves its original PPQ.
-- FLP import also preserves source PPQ and note duration. Playlist copies become independent patterns with original region start/offset/length; mixed source channels split into separate tracks.
+- FLP import also preserves source PPQ and note duration. Playlist regions keep their start, offset and length. Copies are independently editable when they fit within the project limits. Large arrangements can share repeated source patterns. Mixed source channels split into separate tracks.
 - `tempos`: sorted `{tick, bpm}` events, including tick zero. Seconds are calculated piecewise across tempo changes.
 - `timeSignatures`: `{tick, numerator, denominator}` events, optionally retaining MIDI metronome and thirty-second-note fields.
 - `tracks`: names, colours, default instrument, volume, pan, mute/solo and edit lock, plus MIDI source association.

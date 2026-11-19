@@ -1,21 +1,15 @@
 /*
- * Liquid Glass displacement core adapted from shuding/liquid-glass (MIT).
- * Copyright (c) 2025 Shu Ding. See third_party/liquid-glass/LICENSE and NOTICE.txt.
+ * DOM lifecycle reuses shuding/liquid-glass integration; optical material ported from OpenNBS/NoteBlockStudio (MIT).
+ * Copyright (c) 2025 Shu Ding; Copyright (c) 2026 OpenNBS. See third_party notices.
  * Web material approximation; this does not use Apple's native platform implementation.
  */
 import { useEffect, useRef, type RefObject } from 'react';
+import { glassDisplacement, glassGeometry, glassRenderingMode } from './glass-material';
+import { GlassTooltip } from './GlassTooltip';
 import './LiquidGlass.css';
 
 const SVG = 'http://www.w3.org/2000/svg';
-const SURFACES = '.control-bar, .toolbar, .library, .inspector, .modal, .menu-items, .section-heading, .editor-heading, .status-bar';
-const smoothStep = (start: number, end: number, value: number) => {
-  const t = Math.max(0, Math.min(1, (value - start) / (end - start)));
-  return t * t * (3 - 2 * t);
-};
-const roundedRectSDF = (x: number, y: number, halfWidth: number, halfHeight: number, radius: number) => {
-  const qx = Math.abs(x) - halfWidth + radius, qy = Math.abs(y) - halfHeight + radius;
-  return Math.min(Math.max(qx, qy), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - radius;
-};
+const SURFACES = '.menu-items, [data-glass-surface], .status-message, .glass-tooltip';
 interface Displacement { href: string; scale: number; }
 
 /** Sample the rounded glass edge in CSS pixels, then encode its inward refraction vector in RG. */
@@ -25,17 +19,13 @@ function displacementMap(width: number, height: number, radius: number): Displac
   const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
   const context = canvas.getContext('2d'); if (!context) return;
   const image = context.createImageData(w, h), data = image.data;
-  const band = Math.min(18, Math.min(width, height) * .32), strength = Math.min(8, band * .48), scale = strength * 2;
+  const scale = 40;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const px = (x + .5) / w * width - width / 2, py = (y + .5) / h * height - height / 2;
-    const qx = Math.abs(px) - width / 2 + radius, qy = Math.abs(py) - height / 2 + radius;
-    const ox = Math.max(qx, 0), oy = Math.max(qy, 0), length = Math.hypot(ox, oy);
-    const nx = length ? Math.sign(px) * ox / length : qx > qy ? Math.sign(px) : 0;
-    const ny = length ? Math.sign(py) * oy / length : qy >= qx ? Math.sign(py) : 0;
-    const depth = -roundedRectSDF(px, py, width / 2, height / 2, radius);
-    const bend = 1 - smoothStep(0, band, Math.max(0, depth)), offset = (y * w + x) * 4;
-    data[offset] = (.5 - nx * bend * strength / scale) * 255;
-    data[offset + 1] = (.5 - ny * bend * strength / scale) * 255;
+    const { distance, nx, ny } = glassGeometry(px, py, width, height, radius);
+    const bend = glassDisplacement(-distance), offset = (y * w + x) * 4;
+    data[offset] = (.5 - nx * bend / scale) * 255;
+    data[offset + 1] = (.5 - ny * bend / scale) * 255;
     data[offset + 2] = 0; data[offset + 3] = 255;
   }
   context.putImageData(image, 0, 0);
@@ -43,14 +33,14 @@ function displacementMap(width: number, height: number, radius: number): Displac
 }
 
 interface Surface { node: HTMLElement; layer: HTMLSpanElement; filter: SVGFilterElement; image: SVGFEImageElement; displacement: SVGFEDisplacementMapElement; position: string; scroll?: () => void; key?: string; }
-interface Props { enabled: boolean; root: RefObject<HTMLElement | null>; }
+interface Props { enabled: boolean; root: RefObject<HTMLElement | null>; quality?: 'auto' | 'solid'; }
 
 /** The optical layer owns no input handlers and only regenerates a map when its host is resized. */
-export function LiquidGlassTheme({ enabled, root }: Props) {
+export function LiquidGlassTheme({ enabled, root, quality = 'auto' }: Props) {
   const definitions = useRef<SVGDefsElement>(null);
   useEffect(() => {
     const studio = root.current, defs = definitions.current; if (!enabled || !studio || !defs) return;
-    const forcedColors = window.matchMedia('(forced-colors: active)'), reducedTransparency = window.matchMedia('(prefers-reduced-transparency: reduce)');
+    const forcedColors = window.matchMedia('(forced-colors: active)'), reducedTransparency = window.matchMedia('(prefers-reduced-transparency: reduce)'), reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const supported = typeof ResizeObserver !== 'undefined' && typeof CSS !== 'undefined' && (CSS.supports('backdrop-filter', 'url("#liquid-glass-support")') || CSS.supports('-webkit-backdrop-filter', 'url("#liquid-glass-support")'));
     const surfaces = new Map<HTMLElement, Surface>(), maps = new Map<string, Displacement>(), pending = new Set<Surface>();
     let frame = 0, serial = 0, active = false;
@@ -61,7 +51,7 @@ export function LiquidGlassTheme({ enabled, root }: Props) {
       surface.node.style.position = surface.position; surfaces.delete(surface.node);
     };
     const draw = (surface: Surface) => {
-      const bounds = surface.node.getBoundingClientRect(), width = Math.round(bounds.width), height = Math.round(bounds.height);
+      const width = surface.node.clientWidth, height = surface.node.clientHeight;
       if (width < 2 || height < 2 || !surface.node.isConnected) return;
       surface.layer.style.width = `${surface.node.clientWidth}px`; surface.layer.style.height = `${surface.node.clientHeight}px`;
       const style = getComputedStyle(surface.node), radius = Math.min(width / 2, height / 2, parseFloat(style.borderTopLeftRadius) || 0);
@@ -69,7 +59,7 @@ export function LiquidGlassTheme({ enabled, root }: Props) {
       let map = maps.get(key);
       if (!map) {
         try { map = displacementMap(width, height, radius); } catch { map = undefined; }
-        if (!map) { surface.layer.style.backdropFilter = 'none'; return; }
+        if (!map) { surface.layer.style.display = 'none'; surface.node.classList.remove('liquid-glass-surface'); return; }
         maps.set(key, map); if (maps.size > 24) maps.delete(maps.keys().next().value!);
       }
       surface.filter.setAttribute('width', String(width)); surface.filter.setAttribute('height', String(height));
@@ -93,8 +83,8 @@ export function LiquidGlassTheme({ enabled, root }: Props) {
         displacement.setAttribute('xChannelSelector', 'R'); displacement.setAttribute('yChannelSelector', 'G');
         filter.append(image, displacement); defs.append(filter);
         const layer = document.createElement('span'); layer.className = 'liquid-glass-backdrop'; layer.setAttribute('aria-hidden', 'true');
-        layer.style.backdropFilter = `url("#${id}") blur(.6px) saturate(1.22)`;
-        layer.style.setProperty('-webkit-backdrop-filter', `url("#${id}") blur(.6px) saturate(1.22)`);
+        layer.style.backdropFilter = `url("#${id}") blur(4px) saturate(1.08)`;
+        layer.style.setProperty('-webkit-backdrop-filter', `url("#${id}") blur(4px) saturate(1.08)`);
         const position = node.style.position; if (getComputedStyle(node).position === 'static') node.style.position = 'relative';
         const surface: Surface = { node, layer, filter, image, displacement, position };
         if (/auto|scroll/.test(getComputedStyle(node).overflowY)) {
@@ -108,7 +98,7 @@ export function LiquidGlassTheme({ enabled, root }: Props) {
       if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(node => node instanceof HTMLElement && !node.classList.contains('liquid-glass-backdrop')))) scan();
     });
     const updateMode = () => {
-      active = supported && !forcedColors.matches && !reducedTransparency.matches;
+      active = glassRenderingMode({ quality, supported, forcedColors: forcedColors.matches, reducedTransparency: reducedTransparency.matches, reducedMotion: reducedMotion.matches, cores: navigator.hardwareConcurrency, memory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory }) === 'refracted';
       studio.dataset.glassMode = active ? 'refracted' : 'solid';
       if (active) { scan(); mutationObserver.observe(studio, { childList: true, subtree: true }); }
       else {
@@ -116,12 +106,12 @@ export function LiquidGlassTheme({ enabled, root }: Props) {
         if (frame) cancelAnimationFrame(frame); frame = 0; pending.clear();
       }
     };
-    forcedColors.addEventListener('change', updateMode); reducedTransparency.addEventListener('change', updateMode); updateMode();
+    forcedColors.addEventListener('change', updateMode); reducedTransparency.addEventListener('change', updateMode); reducedMotion.addEventListener('change', updateMode); updateMode();
     return () => {
       active = false; mutationObserver.disconnect(); resizeObserver?.disconnect(); if (frame) cancelAnimationFrame(frame);
-      forcedColors.removeEventListener('change', updateMode); reducedTransparency.removeEventListener('change', updateMode);
+      forcedColors.removeEventListener('change', updateMode); reducedTransparency.removeEventListener('change', updateMode); reducedMotion.removeEventListener('change', updateMode);
       for (const surface of [...surfaces.values()]) remove(surface); maps.clear(); pending.clear(); delete studio.dataset.glassMode;
     };
-  }, [enabled, root]);
-  return enabled ? <svg className="liquid-glass-definitions" width="0" height="0" aria-hidden="true" focusable="false"><defs ref={definitions} /></svg> : null;
+  }, [enabled, root, quality]);
+  return enabled ? <><GlassTooltip root={root}/><svg className="liquid-glass-definitions" width="0" height="0" aria-hidden="true" focusable="false"><defs ref={definitions} /></svg></> : null;
 }

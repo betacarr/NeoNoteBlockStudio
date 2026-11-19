@@ -2,3 +2,9 @@
 .inspector .field .commit-range-input input { min-width: 0; width: 100%; }
 .commit-range-input output { min-width: 0; text-align: right; font-size: 9px; font-variant-numeric: tabular-nums; opacity: .7; }
 @media (max-width: 1250px) { .commit-range-input { width: 116px; flex-basis: 116px; } }
+.master-control .commit-range-input { display: grid; width: 112px; max-width: none; flex: 0 1 112px; padding: 0; }
+.master-control .commit-range-input input { width: 100%; min-width: 0; }
+@media (max-width: 1250px) {
+  .master-control .commit-range-input { display: grid; grid-template-columns: minmax(0, 1fr); width: 58px; flex-basis: 58px; }
+  .master-control .commit-range-input output { display: none; }
+}

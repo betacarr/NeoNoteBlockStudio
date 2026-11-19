@@ -182,8 +182,8 @@ export function Mixer(props: MixerProps) {
           className={`mixer-strip ${selectedTrack === track.id ? 'active' : ''}`} aria-current={selectedTrack === track.id ? 'true' : undefined}
           style={{ '--mixer-track-color': track.color } as CSSProperties} onPointerDownCapture={() => select(track)} onFocusCapture={() => select(track)}>
           <button type="button" className="mixer-track-heading" aria-label={`选择轨道 ${numbers.get(track.id)} ${track.name}`} onClick={() => select(track)}>
-            <span className="mixer-track-number">{numbers.get(track.id)}</span><InstrumentBlock instrumentId={track.instrumentId} size={22} label={instrument?.name ?? track.instrumentId} /><span className="mixer-track-name">{track.name}</span>
-          </button><span className="mixer-instrument-name" title={instrument?.name ?? track.instrumentId}>{instrument?.name ?? track.instrumentId}{track.locked ? ' · 已锁定' : ''}</span>
+            <span className="mixer-track-number">{numbers.get(track.id)}</span>{track.kind==='audio'?<span className="audio-track-icon">{track.audioGroup?'▾':'〰'}</span>:<InstrumentBlock instrumentId={track.instrumentId} size={22} label={instrument?.name ?? track.instrumentId} />}<span className="mixer-track-name">{track.name}</span>
+          </button><span className="mixer-instrument-name" title={instrument?.name ?? track.instrumentId}>{track.kind==='audio'?(track.audioGroup?'分轨汇总组':'音频轨道'):instrument?.name ?? track.instrumentId}{track.locked ? ' · 已锁定' : ''}</span>
           <MixerParameter label={`${track.name} 声像`} title="声像" value={track.pan * 100} min={-100} max={100} reset={0} disabled={track.locked}
             owner={owner} getOwner={props.getGestureOwner} contextKey={`${prefix}:track:${track.id}:pan`} numberContextKey={`${numberPrefix}:track:${track.id}:pan`} getNumberContextKey={liveNumberPrefix && (() => `${liveNumberPrefix()}:track:${track.id}:pan`)}
             onPreview={previewFor(`track:${track.id}`, value => current.current.onTrackPreview?.(track.id, value === undefined ? undefined : { pan: value / 100 }))}

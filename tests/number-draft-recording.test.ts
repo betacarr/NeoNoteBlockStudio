@@ -1,3 +1,4 @@
+import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -88,7 +89,7 @@ function fixture(field: 'height' | 'region' | 'delay' = 'height') {
     currentContext = evaluateContexts(project, numberEditOwner, region, pattern, track, selectedNotes, state.documentKey);
     liveNumberContext.current = currentContext.numberContext; liveDelayContext.current = currentContext.delayContext;
     const finishHeld = { current: (_keys?: string[]) => {} };
-    const scope = { project, projectRef, numberEditOwner, ...currentContext, liveNumberContext, liveDelayContext, region, pattern, track, selectedNotes, selectedRegions, selectedRegionsRef, regionGroupIssue: '',
+    const scope = { ...noteOnlyAppHarnessBoundaries(), project, projectRef, numberEditOwner, ...currentContext, liveNumberContext, liveDelayContext, region, pattern, track, selectedNotes, selectedRegions, selectedRegionsRef, regionGroupIssue: '',
       produce, history, future, numberDrafts, setHasNumberDraft: (value: boolean) => { state.pending = value; }, setMessage,
       selectionSnapshot: (value = projectRef.current) => normalizeEditorSelection(value, { trackId: track?.id, regionId: region?.id, noteIds: [...selectedNotes], focus: 'piano' }),
       setProject: (value: Project) => { state.project = value; }, setDirty: (value: boolean) => { state.dirty = value; }, setRevision: (update: (value: number) => number) => { state.revision = update(state.revision); },

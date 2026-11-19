@@ -204,4 +204,28 @@ describe('Delay playback events and unchanged musical period', () => {
     await expect(engine.nativeRequest(project)).rejects.toThrow('30 分钟'); await expect(engine.renderWeb(project)).rejects.toThrow('30 分钟');
     expect(offline).not.toHaveBeenCalled();
   });
+
+  it('enqueues a long WAV in successive render windows at the original note times', async () => {
+    const project = fixture();
+    delete project.tracks[0].delay;
+    const ticks = Array.from({ length: 320 }, (_, i) => Math.floor(i / 4) * 10);
+    project.patterns[0].notes = ticks.map(tick => newNote(tick, 66));
+    project.patterns[0].length = project.regions[0].length = ticks.at(-1)! + 10;
+    const engine = engineFixture(project), scheduled: number[] = [], batchEnds: number[] = [];
+    let clock = 0, nextPause: (() => void) | undefined;
+    vi.spyOn(engine as unknown as { schedule: (ctx: BaseAudioContext, p: Project, n: FlatNote, at: number) => void }, 'schedule')
+      .mockImplementation((_ctx, _p, _n, at) => { expect(at).toBeGreaterThanOrEqual(clock); scheduled.push(at); });
+    vi.stubGlobal('OfflineAudioContext', class {
+      suspend(at: number) {
+        expect(at).toBeGreaterThan(clock);
+        return new Promise<void>(resolve => { nextPause = () => { clock = at; resolve(); }; });
+      }
+      resume() { batchEnds.push(scheduled.length); nextPause?.(); nextPause = undefined; }
+      startRendering() { this.resume(); return { sampleRate: 48000, getChannelData: () => new Float32Array(1) }; }
+    });
+    await engine.renderWeb(project);
+    expect(batchEnds.length).toBeGreaterThan(1);
+    expect(batchEnds[0]).toBeLessThan(ticks.length);
+    closeArray(scheduled, ticks.map(tick => tick / 100));
+  });
 });
