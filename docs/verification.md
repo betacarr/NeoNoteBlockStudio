@@ -1,5 +1,32 @@
 # 发布验证
 
+## 开发者验证入口
+
+| 改了什么 | 从哪里运行 | 命令（依次执行） | 通过条件 |
+| --- | --- | --- | --- |
+| 初始化干净检出 | 新检出的仓库根目录，Node 24、npm，联网 | `npm ci` | 使用锁文件安装成功。安装脚本下载并校验对应的官方 Electron。CI 另配 Java 17。 |
+| 常规源码 | 已安装依赖的仓库根目录 | `npm test` → `npm run build` | 测试零失败；TypeScript、Vite 和 Electron 均构建成功。私有 FLP 对照的跳过条件见下文。 |
+| 删轨、焦点、相关播放 | Windows x64 桌面会话，仓库根目录 | `npx vitest run tests/track-delete-audio.test.ts tests/app-track-management.test.ts` → `npm run build` → `node scripts/smoke-track-delete.mjs` | 两个套件通过，Electron 报告为 `passed` 且无渲染错误。另改排序或新增轨道时，加跑 `npx vitest run tests/app-track-order.test.ts`。 |
+| 发布源码、历史、第三方材料 | 仓库根目录 | 暂存后 `npm run audit:publication`；指定提交时 `npm run audit:publication -- --ref <完整提交号>` | 退出码 0 且 0 issues。PR 工作流审查分支提交，测试和构建运行在 GitHub 检出的合并结果上。 |
+
+首次测试或构建会按 [清单](../third_party/minecraft-samples/manifest.json) 从 Mojang 下载元数据和 20 个 Minecraft Java 26.3 默认采样，验证事件映射、尺寸和哈希，缓存于 `.local/minecraft-preview-*`。桌面删轨脚本自行生成工程、WAV 和临时用户配置，最后输出本次 `report.json` 路径。基础检查配置见 [Source checks](../.github/workflows/source-checks.yml)。
+
+### 删轨场景与断言
+
+下表中的英文为测试名或桌面 JSON 报告条目。命令和模型所在文件见 [开发版删轨规则](track-deletion.md#修改规则与验证)。
+
+| 场景 | 可直接导入运行的测试 | 需要 Electron 的报告条目 |
+| --- | --- | --- |
+| 分轨组、共享资源与锁定 | `deletes a nonempty collapsed group and all children together, preserving audio resources`；`rejects the whole group when a child is locked, with no partial removal` | `Locked child prevents partial group deletion`；`Save/reopen preserves restored audio references; original disk audio bytes are untouched` |
+| 撤销、重做、选择及空工程 | `deletes the current track in one transaction, pins MIDI channels and restores both selections`；`restores the audio group, child mix and clip references through undo and redo` | `Group deletion, one undo, save and reopen restore the complete project`；`Add a new track to the empty arrangement` |
+| 目标与焦点 | `prefers an explicit target and keeps a surviving primary and its notes`；`preserves project, selection and redo for a … target` | `Explicit right-click/keyboard target cannot delete the previously selected track`；`Holding Delete keeps the adjacent focused header intact`；`Delete in text edits text without deleting tracks` |
+| 播放与持久化 | `round-trips an empty project and restores the final track with its selected notes`；组测试验证音频引用 | `Deleting a playing group removes its actual output while the surviving track continues`；`Deleting the last sounding audio track stops transport/source and undo restores its clip`；保存重开条目同时核对音频字节 |
+
+### 专项素材与设备
+
+- 私有 FLP 对照用例从 `NBSX_FLP_FIXTURE`、`NBSX_FLP_ORACLE` 和 `NBSX_FLP2NBS_CATALOG` 取工程、参考结果和目录。三份材料齐备时随 `npm test` 执行。
+- 分轨推理、模型下载和 CUDA 性能验收按 [音频分析说明](audio-assist.md) 准备模型、Python 运行时、相应语料或 GPU，再运行对应专项。物理 MIDI 设备、原版声音对照及 macOS 分发验收按目标设备和系统单独记录。
+
 ## 0.1.59 合并版本
 
 - 合并后的单元与组件测试：105 个测试文件通过，2036 项通过，1 项因缺少私人语料跳过；类型检查和生产构建通过。

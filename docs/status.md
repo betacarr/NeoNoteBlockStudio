@@ -1,6 +1,14 @@
 # 当前版本与支持范围
 
-当前版本为 **NeoNBS 0.1.59**，统一 Windows x64 安装版／便携版与 macOS Apple Silicon／Intel DMG／ZIP 的版本。[下载最新版本](https://github.com/betacarr/NeoNoteBlockStudio/releases/latest)。
+## 版本与开发者入口
+
+- **已发布版**　2026-11-19 查询到的最新正式版为 **0.1.60**，提供 Windows x64 安装版、便携版和 macOS Apple Silicon 包。下载、平台和该版本的功能以 [正式发布记录](https://github.com/betacarr/NeoNoteBlockStudio/releases/latest) 为准。
+- **本分支开发版**　包元数据为 0.1.59。维护基线包含后续音频、鼓组、导入和编辑器改动。查普通轨、分轨组和锁定子轨的处理见 [开发版删轨规则与代码入口](track-deletion.md)。
+- **验证与历史**　按改动选择命令见 [开发者验证入口](verification.md#开发者验证入口)。各版发布验收保留在同页的版本标题下。
+
+行为改动收尾时，在现行说明里同时更新规则、代码入口和验证用例。保留历史结论时，标注对应版本并链接至现行规则。
+
+## 本分支基础功能
 
 现已提供本地运行日志、自动脱敏和手动导出诊断包；异常界面也可使用主程序帮助菜单。详见[日志说明](diagnostics.md)。
 

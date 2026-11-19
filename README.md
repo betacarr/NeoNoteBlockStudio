@@ -117,7 +117,7 @@ npm run dev
 | `npm run test:mac` | 在 Mac 上验收系统菜单、Command 编辑、窗口重开及保存退出。 |
 | `npm run audit:publication` | 检查 Git 暂存文件、版本信息与提交身份。 |
 
-发布检查使用 Git 暂存区中的内容，提交前请先暂存计划发布的文件。它不能代替人工素材审阅。线上自动检查尚未启用，可参考 [配置模板](docs/ci-template.yml)。
+发布检查使用 Git 暂存区中的内容，提交前请先暂存计划发布的文件。它不能代替人工素材审阅。分支和 PR 的 [源码检查工作流](.github/workflows/source-checks.yml) 包含发布审查、测试和构建。按改动选择本地检查见 [开发者验证入口](docs/verification.md#开发者验证入口)。
 
 </details>
 
