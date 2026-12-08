@@ -34,10 +34,11 @@ const errors = [], checks = [];
 let page, exited = false;
 desktop.on('close', () => { exited = true; });
 const record = value => { checks.push(value); console.log(value); };
-const observe = async () => {
-  page = await desktop.firstWindow(); page.on('pageerror', error => errors.push(error.message));
+const observe = async (view = 'editor') => {
+  page = await desktop.firstWindow({ timeout: 60000 }); page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(60000);
-  await page.locator('.piano-viewport canvas').waitFor();
+  if (view === 'hub') await page.getByRole('main', { name: '工程管理' }).waitFor();
+  else await page.locator('.piano-viewport canvas').waitFor();
 };
 const menu = async (group, label) => {
   await desktop.evaluate(({ Menu }, { group, label }) => {
@@ -54,7 +55,11 @@ const dialog = async (response, canceled = false) => desktop.evaluate(({ dialog 
 }, { response, canceled, saved });
 const closeWindow = async () => {
   const closed = page.waitForEvent('close');
-  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
+  await desktop.evaluate(({ BrowserWindow }) => {
+    const target = BrowserWindow.getAllWindows()[0];
+    // Return the inspector reply before Cocoa tears down the renderer under Rosetta.
+    setImmediate(() => target.close());
+  });
   await closed;
   assert.equal(await desktop.evaluate(async ({ BrowserWindow }) => {
     // CDP reports the renderer closed before Cocoa has always finished tearing
@@ -135,17 +140,18 @@ try {
   assert.equal(await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0);
   record('main Help menu exports diagnostics without recreating a closed editor');
   await desktop.evaluate(({ app }) => app.emit('activate'));
-  await observe(); record('Dock activation recreates the editor');
-  // The next event is intentionally sent before the new renderer is ready.
+  await observe('hub'); record('Dock activation reopens the project hub');
   await desktop.evaluate(({ app }, source) => app.emit('open-file', { preventDefault() {} }, source), source);
   await page.waitForFunction(() => document.title.includes('macOS 工程验收'));
+  await page.locator('.piano-viewport canvas').waitFor();
+  // With no window, the next file must be queued until the renderer is ready.
   await closeWindow();
   await desktop.evaluate(({ app }, source) => app.emit('open-file', { preventDefault() {} }, source), source);
   await observe(); await page.waitForFunction(() => document.title.includes('macOS 工程验收'));
   record('Finder open-file recreates a missing window and drains pending files');
   if (executablePath) {
     await closeWindow();
-    execFileSync('open', ['-a', path.resolve(path.dirname(executablePath), '../..'), source]);
+    execFileSync('open', ['-a', path.resolve(path.dirname(executablePath), '../..'), source], { timeout: 15000 });
     await observe(); await page.waitForFunction(() => document.title.includes('macOS 工程验收'));
     record('LaunchServices open -a delivers an actual Finder file-open event');
   }

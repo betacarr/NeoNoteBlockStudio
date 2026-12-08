@@ -37,17 +37,19 @@ for (const arch of new Set(architectures)) {
   checks.push({ arch, check: 'dmg-install-and-zip-crc', status: 'passed' });
   const executable = path.join(installed, 'Contents/MacOS/NeoNBS');
   if (!((await stat(executable)).mode & 0o111)) throw new Error('Installed application is not executable.');
-  for (const script of ['smoke-macos.mjs', 'smoke-preview-desktop.mjs', 'smoke-diagnostics-desktop.mjs', 'smoke-file-lifecycle.mjs', 'smoke-midi-desktop.mjs', 'smoke-nbs-desktop.mjs']) {
+  for (const script of ['smoke-macos.mjs', 'smoke-agent.mjs', 'smoke-preview-desktop.mjs', 'smoke-diagnostics-desktop.mjs', 'smoke-file-lifecycle.mjs', 'smoke-midi-desktop.mjs', 'smoke-nbs-desktop.mjs']) {
     await run(`scripts/${script}`, ['--packaged', executable]);
     checks.push({ arch, check: script, status: 'passed' });
   }
 }
 await run('scripts/check-release.mjs', ['--mac', ...architectures]);
 const audit = JSON.parse(await readFile(path.join(root, 'release-audit.json'), 'utf8'));
+const sums = (await readFile(path.join(root, 'SHA256SUMS.txt'), 'utf8')).split(/\r?\n/);
 const assets = [];
 for (const arch of new Set(architectures)) for (const ext of ['dmg', 'zip']) {
   const name = `NeoNBS-${metadata.version}-mac-${arch}.${ext}`, bytes = await readFile(path.join(root, name));
   const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (!sums.includes(sha256 + '  ' + name)) throw new Error(name + ' does not match SHA256SUMS.txt');
   if (!audit.assets.some(item => item.name === name && item.bytes === bytes.length && item.sha256 === sha256)) throw new Error('Release artifact no longer matches its audit.');
   assets.push({ name, bytes: bytes.length, sha256 });
 }

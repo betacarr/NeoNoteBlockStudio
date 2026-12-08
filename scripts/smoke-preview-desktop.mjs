@@ -67,7 +67,7 @@ try {
     while (Date.now() < deadline) {
       const meters = await page.evaluate(() => [...document.querySelectorAll('.mixer-meter[role="meter"]')].map(node => ({ label: node.getAttribute('aria-label'), peak: Number(node.getAttribute('aria-valuenow')) })));
       for (const meter of meters) {
-        if (meter.label === '总输出电平') report.masterPeak = Math.max(report.masterPeak, meter.peak);
+        if (['总输出电平', '总输出左声道电平', '总输出右声道电平'].includes(meter.label)) report.masterPeak = Math.max(report.masterPeak, meter.peak);
         else report.trackPeaks[meter.label] = Math.max(report.trackPeaks[meter.label] ?? 0, meter.peak);
       }
       if (Object.values(report.trackPeaks).filter(value => value > 0).length === 20 && report.masterPeak > 0) break;
