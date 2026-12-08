@@ -32,7 +32,13 @@ function playbackFixture(project = fixture()) {
   const engine = engineFixture(project), context = { currentTime: 0 } as AudioContext, scheduled: Scheduled[] = [];
   engine.context = context;
   vi.spyOn(engine, 'ensure').mockResolvedValue(context); vi.spyOn(engine, 'loadReference').mockResolvedValue(undefined);
-  const boundary = engine as unknown as { schedule: (context: BaseAudioContext, project: Project, note: FlatNote, when: number) => void };
+  const boundary = engine as unknown as {
+    schedule: (context: BaseAudioContext, project: Project, note: FlatNote, when: number) => void;
+    prepareLiveVoice: (note: FlatNote) => (when: number) => void;
+  };
+  // Startup voices are prepared before the clock is anchored. Record them
+  // only when the engine actually submits the start, like later occurrences.
+  vi.spyOn(boundary, 'prepareLiveVoice').mockImplementation(note => when => { scheduled.push({ context, note, when }); });
   vi.spyOn(boundary, 'schedule').mockImplementation((context, _project, note, when) => { scheduled.push({ context, note, when }); });
   const advanceTo = (seconds: number) => { Object.assign(context, { currentTime: seconds }); vi.advanceTimersByTime(25); };
   const runTo = (seconds: number) => { for (let frame = 1; frame <= Math.round(seconds * 20); frame++) advanceTo(frame / 20); };

@@ -17,6 +17,7 @@
     "test:desktop": "node scripts/smoke-desktop.mjs",
     "test:startup": "node scripts/smoke-desktop.mjs --cold",
     "test:scroll": "node scripts/smoke-arrangement-scroll.mjs",
+    "test:metronome": "node scripts/smoke-metronome.mjs",
     "test:cycle": "node scripts/smoke-cycle.mjs",
     "test:obsidian": "node scripts/smoke-obsidian.mjs",
     "test:agent": "node scripts/smoke-agent.mjs",

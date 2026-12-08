@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import { availableParallelism } from 'node:os';
 import { relative } from 'node:path';
 import { normalizePath } from 'vite';
 
@@ -23,5 +24,10 @@ export default defineConfig({
       },
     },
   },
-  test: { include: ['tests/**/*.test.ts'], environment: 'node' },
+  test: {
+    include: ['tests/**/*.test.ts'], environment: 'node',
+    // Concurrent worker startup on Windows can starve Git and loopback I/O
+    // in the publication and download tests. Keep their normal deadlines.
+    ...(process.platform === 'win32' && availableParallelism() > 6 ? { maxWorkers: 6 } : {}),
+  },
 });

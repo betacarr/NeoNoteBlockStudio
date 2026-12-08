@@ -44,6 +44,7 @@ class Parameter {
   setValueAtTime(value: number, _time: number) { this.value = value; return this; }
   setTargetAtTime(value: number, _time: number, _constant: number) { this.value = value; return this; }
   linearRampToValueAtTime(value: number, _time: number) { this.value = value; return this; }
+  exponentialRampToValueAtTime(value: number, _time: number) { this.value = value; return this; }
   cancelScheduledValues(_time: number) { return this; }
   cancelAndHoldAtTime(_time: number) { return this; }
 }
@@ -95,11 +96,12 @@ class Analyser extends Node {
 class Source extends Node {
   buffer?: Pcm; playbackRate = new Parameter(); detune = new Parameter(); onended?: () => void;
   loop = false; loopStart = 0; loopEnd = 0; when = Infinity; offset = 0; duration = Infinity;
+  submittedAt = Infinity;
   startTimes: number[] = []; stopTimes: number[] = []; private queuedEnd = false;
   private endedListeners: (() => void)[] = [];
   constructor(context: Context) { super(context, 'source'); }
   addEventListener(_event: 'ended', listener: () => void) { this.endedListeners.push(listener); }
-  start(when = this.context.currentTime, offset = 0, duration = Infinity) { this.startTimes.push(when); this.when = when; this.offset = offset; this.duration = duration; }
+  start(when = this.context.currentTime, offset = 0, duration = Infinity) { this.startTimes.push(when); this.when = when; this.offset = offset; this.duration = duration; this.submittedAt = this.context.currentTime; }
   stop(when = this.context.currentTime) { this.stopTimes.push(when); if (!this.queuedEnd) { this.queuedEnd = true; this.context.ended.push(() => { this.onended?.(); for (const listener of this.endedListeners) listener(); }); } }
   signal(time: number, _seen?: Set<Node>, channel = 0) {
     if (!this.buffer || time < this.when || this.stopTimes.some(stop => time >= stop) || time >= this.when + this.duration) return 0;
@@ -107,11 +109,19 @@ class Source extends Node {
     return this.buffer.getChannelData(this.buffer.numberOfChannels === 1 ? 0 : channel)?.[frame] ?? 0;
   }
 }
+class Oscillator extends Node {
+  type = ''; frequency = new Parameter(); onended?: () => void; when = Infinity;
+  constructor(context: Context) { super(context, 'oscillator'); }
+  start(when: number) { this.when = when; }
+  stop(_when?: number) {}
+}
 class Context {
   currentTime = 0; sampleRate = 100; nodes: Node[] = []; sources: Source[] = []; panners: Panner[] = []; ended: (() => void)[] = [];
+  oscillators: Oscillator[] = [];
   decoded: (Pcm | Promise<Pcm>)[] = [];
   destination = new Node(this, 'destination'); resume = vi.fn(async () => {});
   createBufferSource() { const source = new Source(this); this.sources.push(source); return source; }
+  createOscillator() { const voice = new Oscillator(this); this.oscillators.push(voice); return voice; }
   createGain() { return new Gain(this); }
   createPanner() { const panner = new Panner(this); this.panners.push(panner); return panner; }
   createStereoPanner() { return Object.assign(new Node(this, 'stereo-panner'), { pan: new Parameter() }); }
@@ -162,6 +172,67 @@ function addReference(project: Project, startTick = 0, gain = 1) {
   project.assets.push({ id: 'reference', name: 'reference.wav', mime: 'audio/wav', data: 'AA==' });
 }
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('playback startup on the shared audio clock', () => {
+  it.each([
+    { mode: 'live', delay: 'metronome lookahead' },
+    { mode: 'rendered', delay: 'metronome lookahead' },
+    { mode: 'live', delay: 'reference source' },
+    { mode: 'rendered', delay: 'reference source' },
+    { mode: 'live', delay: 'sample source' },
+  ])('aligns the first $mode pulse with the downbeat during slow $delay', async ({ mode, delay }) => {
+    const { engine, project, context, stop } = fixture({ twoTracks: false });
+    const main = new Pcm('main-pulse', 0, 4), reference = new Pcm('reference-pulse', 0, 4);
+    main.data[0] = reference.data[0] = .5;
+    const pulses = [main];
+    if (delay !== 'sample source') {
+      addReference(project);
+      context.decoded.push(reference);
+      pulses.push(reference);
+    }
+    if (delay === 'metronome lookahead') {
+      const createOscillator = context.createOscillator.bind(context);
+      vi.spyOn(context, 'createOscillator').mockImplementation(() => {
+        if (context.oscillators.length === 1) context.currentTime += .1;
+        return createOscillator();
+      });
+    } else {
+      const createBufferSource = context.createBufferSource.bind(context);
+      vi.spyOn(context, 'createBufferSource').mockImplementation(() => {
+        if (context.sources.length === (mode === 'rendered' ? 1 : 0)) context.currentTime += .1;
+        return createBufferSource();
+      });
+    }
+    engine.setMetronome(true);
+
+    try {
+      if (mode === 'live') {
+        engine.buffers.set('harp', main as unknown as AudioBuffer);
+        expect(await engine.play(project, 0)).toBe(true);
+      } else {
+        context.decoded.push(main);
+        expect(await engine.playRendered(project, Uint8Array.of(1), 0)).toBe(true);
+      }
+
+      expect(context.currentTime).toBeCloseTo(.1, 10);
+      const [downbeat, nextBeat] = context.oscillators;
+      expect(downbeat.frequency.value).toBe(1500);
+      const start = (delay === 'metronome lookahead' ? 0 : .1) + (mode === 'live' ? .05 : .03);
+      expect(downbeat.when).toBeCloseTo(start, 10);
+      expect(nextBeat.when - downbeat.when).toBeCloseTo(1, 10);
+      expect(context.sources).toHaveLength(pulses.length);
+      for (const pulse of pulses) {
+        const source = context.sources.find(candidate => candidate.buffer === pulse)!;
+        expect(source.when, pulse.tag).toBeCloseTo(downbeat.when, 10);
+        expect(source.submittedAt, pulse.tag).toBeLessThanOrEqual(downbeat.when);
+        expect(source.offset, pulse.tag).toBe(0);
+        expect(source.signal(downbeat.when), pulse.tag).toBe(.5);
+      }
+    } finally {
+      stop();
+    }
+  });
+});
 
 function soundfontSource() {
   return {

@@ -251,30 +251,38 @@ export class AudioEngine {
       return buffer;
     } finally { if (this.referenceLoading === loading) this.referenceLoading = undefined; }
   }
-  private scheduleReference(project: Project, buffer: AudioBuffer | undefined, when: number, from: number, loop: boolean, end: number, start = 0) {
-    if (!buffer || !project.reference || !this.context) return () => {};
+  private prepareReference(project: Project, buffer: AudioBuffer | undefined, from: number, loop: boolean, end: number, start: number) {
+    if (!buffer || !project.reference || !this.context) return (_when: number) => () => {};
     const context = this.context;
     const offset = tickToSeconds(project.reference.startTick, project), period = end - start;
-    const enqueue = (cycle: number, localFrom: number) => {
-      const at = when + (cycle * period + localFrom - from);
-      const late = Math.max(0, context.currentTime - at);
-      const segment = referenceSegment(offset, buffer.duration, localFrom + late, end);
+    const prepare = (localFrom: number) => {
+      const segment = referenceSegment(offset, buffer.duration, localFrom, end);
       if (!segment) return;
       const source = context.createBufferSource(), gain = context.createGain();
       const mix = this.live ? this.mixedProject(this.live.project) : project;
       gain.gain.value = (mix.reference?.gain ?? 0) * mix.audio.masterGain;
       source.buffer = buffer; source.connect(gain); gain.connect(this.masterOutput(context));
-      source.start(at + late + segment.delay, segment.offset, segment.duration);
-      this.sources.add(source); this.referenceVoices.set(source, gain);
-      source.onended = () => { this.sources.delete(source); this.referenceVoices.delete(source); source.disconnect(); gain.disconnect(); };
+      return (at: number) => {
+        source.start(at + segment.delay, segment.offset, segment.duration);
+        this.sources.add(source); this.referenceVoices.set(source, gain);
+        source.onended = () => { this.sources.delete(source); this.referenceVoices.delete(source); source.disconnect(); gain.disconnect(); };
+      };
     };
     const cycle = loop ? Math.max(0, Math.floor((from - start) / period)) : 0;
-    enqueue(cycle, from - cycle * period);
-    let nextCycle = cycle + 1;
-    return () => {
-      if (!loop) return;
-      const elapsed = context.currentTime - when + from;
-      while (start + nextCycle * period <= elapsed + .15) { enqueue(nextCycle, start); nextCycle++; }
+    const first = prepare(from - cycle * period);
+    return (when: number) => {
+      first?.(when);
+      let nextCycle = cycle + 1;
+      return () => {
+        if (!loop) return;
+        const elapsed = context.currentTime - when + from;
+        while (start + nextCycle * period <= elapsed + .15) {
+          const at = when + (nextCycle * period + start - from);
+          const late = Math.max(0, context.currentTime - at);
+          prepare(start + late)?.(at + late);
+          nextCycle++;
+        }
+      };
     };
   }
   position() { return this.clock && this.context ? transportPosition(this.clock, this.context.currentTime) : undefined; }
@@ -298,7 +306,7 @@ export class AudioEngine {
     return { ...project, tracks: project.tracks.map(track => this.trackPreviews.has(track.id) ? { ...track, ...this.trackPreviews.get(track.id) } : track),
       audio: this.masterPreview === undefined ? project.audio : { ...project.audio, masterGain: this.masterPreview } };
   }
-  private configureLiveVoice(voice: LiveVoice, project: Project, tracks: Map<string, Track>, solo: boolean) {
+  private configureLiveVoice(voice: Omit<LiveVoice, 'when'>, project: Project, tracks: Map<string, Track>, solo: boolean) {
     const track = tracks.get(voice.note.trackId), audible = track && !track.muted && (!solo || track.solo);
     const note = { ...voice.note, gain: voice.note.velocity * (track?.volume ?? 0),
       effectivePan: clamp(clamp(voice.note.pan + (track?.pan ?? 0), -1, 1) + voice.panOffset, -1, 1) };
@@ -335,21 +343,23 @@ export class AudioEngine {
     if (value !== undefined && (!Number.isFinite(value) || value < 0 || value > 2 || !this.live)) return;
     this.masterPreview = value; this.refreshLiveMix();
   }
-  private startLiveVoice(note: FlatNote, when: number) {
+  private prepareLiveVoice(note: FlatNote) {
     const live = this.live, context = this.context, buffer = this.bufferFor(note.effectiveInstrument);
     if (!live || !context || !buffer) return;
     const source = context.createBufferSource(), gain = context.createGain(), panner = context.createPanner(); source.buffer = buffer;
     const track = live.project.tracks.find(track => track.id === note.trackId);
     const panOffset = note.delaySource ? (note.delaySource.tap % 2 ? -1 : 1) * (track?.delay?.panAmount ?? 0) : 0;
-    const voice: LiveVoice = { source, gain, panner, note, when, panOffset };
+    const voice = { source, gain, panner, note, panOffset };
     const mix = this.mixedProject(live.project);
     this.configureLiveVoice(voice, mix, new Map(mix.tracks.map(track => [track.id, track])), mix.tracks.some(track => track.solo));
     let analyser = this.analysers.get(note.trackId);
     if (!analyser) { analyser = context.createAnalyser(); analyser.fftSize = 256; analyser.connect(this.masterOutput(context)); this.analysers.set(note.trackId, analyser); }
     source.connect(gain); gain.connect(panner); panner.connect(analyser);
-    this.sources.add(source); this.liveVoices.set(source, voice);
-    source.onended = () => { this.sources.delete(source); this.liveVoices.delete(source); source.disconnect(); gain.disconnect(); panner.disconnect(); };
-    source.start(when);
+    return (when: number) => {
+      this.sources.add(source); this.liveVoices.set(source, { ...voice, when });
+      source.onended = () => { this.sources.delete(source); this.liveVoices.delete(source); source.disconnect(); gain.disconnect(); panner.disconnect(); };
+      source.start(when);
+    };
   }
   private usesGm(p:Project,n:FlatNote){return monitorBackend(p,p.tracks.find(t=>t.id===n.trackId))==='soundfont';}
   private schedule(context:BaseAudioContext,project:Project,note:FlatNote,when:number,sources?:Set<AudioBufferSourceNode>,live=false,offset=0){
@@ -357,7 +367,7 @@ export class AudioEngine {
     if(this.usesGm(project,note))this.soundfont.schedule(v);else this.minecraft.schedule(v);
   }
   private scheduleMinecraft(context: BaseAudioContext, project: Project, note: FlatNote, when: number, sources?: Set<AudioBufferSourceNode>, live = false, offset=0) {
-    if (live) { this.startLiveVoice(note, when); return; }
+    if (live) { this.prepareLiveVoice(note)?.(when); return; }
     const buffer = this.bufferFor(note.effectiveInstrument);
     if (!buffer || note.gain <= 0) return;
     const source = context.createBufferSource(); source.buffer = buffer;
@@ -425,24 +435,38 @@ export class AudioEngine {
     if (missing.length) throw new Error(`缺少采样：${missing.join('、')}。请加载对应版本的资源。`);
     if(loop)assertPlaybackLoopPeriod(period);
     const queue = new NoteOccurrenceQueue(events.map(note => timing.seconds(note.absoluteTick)), period, loop, this.startSeconds);
-    // Anchor the transport after validation and prime the downbeat before
-    // reference and timeline setup can consume the startup lead time.
-    this.clock = this.metronome.start(ctx, project, { timing, from: this.startSeconds, endTick, loop, startTick: range?.start }, .05);
-    this.startedAt = this.clock.startedAt;
-    this.playing = true;
     const live: LivePlayback = { project, events, queue, start, end, period, endTick, loop, cycle: range, reference, scheduleReference: () => {}, pump: () => {}, epoch };
     this.live = live;
     this.requestedLiveProject = project;
-    live.scheduleReference = this.scheduleReference(project, reference, this.startedAt, this.startSeconds, loop, end, start);
+    const startReference = this.prepareReference(project, reference, this.startSeconds, loop, end, start);
+    const lead = .05, noteLookahead = .15;
+    const startupNotes: ((startedAt: number) => void)[] = [];
+    let occurrence: NoteOccurrence | undefined;
+    while ((occurrence = queue.takeThrough(this.startSeconds + (noteLookahead - lead)))) {
+      const note = events[occurrence.index], offset = occurrence.at - this.startSeconds;
+      const startVoice = this.usesGm(project, note)
+        ? (when: number) => this.schedule(ctx, project, note, Math.max(ctx.currentTime, when), this.sources, true)
+        : this.prepareLiveVoice(note);
+      if (startVoice) startupNotes.push(startedAt => startVoice(startedAt + offset));
+    }
+    // Cold node creation can exceed the lead. Anchor the prepared graphs and
+    // the downbeat to the same time before filling the longer click lookahead.
+    this.clock = this.metronome.start(ctx, project, { timing, from: this.startSeconds, endTick, loop, startTick: range?.start }, lead);
+    this.startedAt = this.clock.startedAt;
+    this.playing = true;
+    live.scheduleReference = startReference(this.startedAt);
+    for (const startVoice of startupNotes) startVoice(this.startedAt);
     try { if(project.audioClips?.length)this.pumpTimelineAudio = this.timelineAudio.schedule(project,ctx,id=>this.timelineOutput(ctx,id),this.startedAt,this.startSeconds,loop,end,start); } catch(error) { this.stop(); throw error; }
     const schedule = () => {
       if (!this.playing || epoch !== this.playbackEpoch || this.context !== ctx || this.live !== live) return;
       const seconds = this.context.currentTime - this.startedAt + this.startSeconds;
-      live.scheduleReference(); this.pumpTimelineAudio(); this.metronome.pump(ctx);
+      live.scheduleReference(); this.pumpTimelineAudio();
       let occurrence: NoteOccurrence | undefined;
-      while ((occurrence = live.queue.takeThrough(seconds + .15))) {
+      while ((occurrence = live.queue.takeThrough(seconds + noteLookahead))) {
         this.schedule(ctx, live.project, live.events[occurrence.index], Math.max(ctx.currentTime, this.startedAt + occurrence.at - this.startSeconds), this.sources, true);
       }
+      // Submit due notes before filling the metronome's longer lookahead.
+      this.metronome.pump(ctx);
       this.onPosition?.(this.position()!.tick);
       if (epoch !== this.playbackEpoch || !this.playing) return;
       if (seconds >= live.end && !live.loop && !live.queue.pending) {
@@ -530,7 +554,8 @@ export class AudioEngine {
     if (referenceClockChanged || referenceMoved || refreshReference) {
       for (const source of this.referenceVoices.keys()) { source.stop(); this.sources.delete(source); }
       this.referenceVoices.clear();
-      live.scheduleReference = this.scheduleReference(project, reference, Math.max(context.currentTime, this.clock!.startedAt), this.position()!.seconds, live.loop, end, start);
+      const when = Math.max(context.currentTime, this.clock!.startedAt);
+      live.scheduleReference = this.prepareReference(project, reference, this.position()!.seconds, live.loop, end, start)(when);
     }
     this.timelineAudio.update(this.mixedProject(project));
     if (referenceClockChanged || previous.audioClips !== project.audioClips) { this.timelineAudio.stop(); this.pumpTimelineAudio=project.audioClips?.length?this.timelineAudio.schedule(project,context,id=>this.timelineOutput(context,id),Math.max(context.currentTime,this.clock!.startedAt),this.position()!.seconds,live.loop,end,start):()=>{}; }
@@ -630,13 +655,14 @@ export class AudioEngine {
     if (range) { source.loop = true; source.loopStart = startSeconds; source.loopEnd = end; }
     else if (loopStart !== undefined && loopEnd !== undefined) { source.loop = true; source.loopStart = loopStart; source.loopEnd = loopEnd; }
     const from = Math.max(0, range ? timing.seconds(cycleSeekTick(fromTick, range)) : source.loop ? timing.seconds(fromTick) % period : Math.min(buffer.duration - 1 / buffer.sampleRate, timing.seconds(fromTick)));
+    const startReference = this.prepareReference(project, reference, from, source.loop, end, startSeconds);
     this.clock = this.metronome.start(context, project, { timing, from, endTick, loop: source.loop, startTick: range?.start }, .03);
     const start = this.clock.startedAt;
     // Start in the cold first cycle. The later loop range retains the rendered
     // preceding cycles' sample tails without inventing a previous cycle at start.
     source.start(start, from); this.sources.add(source); this.playing = true;
+    const scheduleReference = startReference(start);
     this.metronome.pump(context);
-    const scheduleReference = this.scheduleReference(project, reference, start, from, source.loop, end, startSeconds);
     const pump = () => { scheduleReference(); this.metronome.pump(context); this.onPosition?.(this.position()!.tick); };
     this.interval = setInterval(pump, 25);
     source.onended = () => { if (this.sources.has(source)) { this.sources.delete(source); this.onEnded?.(); this.stop(); } source.disconnect(); };

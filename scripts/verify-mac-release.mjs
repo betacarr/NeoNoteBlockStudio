@@ -37,7 +37,7 @@ for (const arch of new Set(architectures)) {
   checks.push({ arch, check: 'dmg-install-and-zip-crc', status: 'passed' });
   const executable = path.join(installed, 'Contents/MacOS/NeoNBS');
   if (!((await stat(executable)).mode & 0o111)) throw new Error('Installed application is not executable.');
-  for (const script of ['smoke-macos.mjs', 'smoke-agent.mjs', 'smoke-preview-desktop.mjs', 'smoke-diagnostics-desktop.mjs', 'smoke-file-lifecycle.mjs', 'smoke-midi-desktop.mjs', 'smoke-nbs-desktop.mjs']) {
+  for (const script of ['smoke-macos.mjs', 'smoke-metronome.mjs', 'smoke-agent.mjs', 'smoke-preview-desktop.mjs', 'smoke-diagnostics-desktop.mjs', 'smoke-file-lifecycle.mjs', 'smoke-midi-desktop.mjs', 'smoke-nbs-desktop.mjs']) {
     await run(`scripts/${script}`, ['--packaged', executable]);
     checks.push({ arch, check: script, status: 'passed' });
   }
