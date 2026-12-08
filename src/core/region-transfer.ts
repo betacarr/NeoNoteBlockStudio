@@ -7,6 +7,7 @@ import type { Project, Region } from './types';
  */
 export function moveRegion(project: Project, regionId: string, targetTrackId: string, start: number): Region | undefined {
   if (!Number.isFinite(start) || start < 0 || start > MAX_PROJECT_TICK) return;
+  start = Math.round(start);
   const region = project.regions.find(item => item.id === regionId);
   const source = project.tracks.find(item => item.id === region?.trackId);
   const target = project.tracks.find(item => item.id === targetTrackId);

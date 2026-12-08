@@ -4,15 +4,15 @@ import { moveSelectedNotes } from '../src/core/editor-commands';
 import { newNote } from '../src/core/project';
 
 describe('whole-selection keyboard movement', () => {
-  it('applies a fractional time delta without quantizing existing offsets or changing pitch by default', () => {
-    const notes = [newNote(17.25, 60, 95.5), newNote(137.25, 64, 70)];
+  it('rounds a fractional time delta while preserving the spacing and pitch', () => {
+    const notes = [newNote(17, 60, 96), newNote(137, 64, 70)];
     const moved = moveSelectedNotes(notes, new Set(notes.map(note => note.id)), 30.5);
-    expect(moved.map(note => [note.tick, note.midi])).toEqual([[47.75, 60], [167.75, 64]]);
-    expect(notes.map(note => note.tick)).toEqual([17.25, 137.25]);
+    expect(moved.map(note => [note.tick, note.midi])).toEqual([[48, 60], [168, 64]]);
+    expect(notes.map(note => note.tick)).toEqual([17, 137]);
   });
 
   it('uses a common time delta when the first selected note reaches zero', () => {
-    const notes = [newNote(15.25, 60), newNote(35.25, 64)];
+    const notes = [newNote(15, 60), newNote(35, 64)];
     const moved = moveSelectedNotes(notes, new Set(notes.map(note => note.id)), -120);
     expect(moved.map(note => note.tick)).toEqual([0, 20]);
     expect(moved.map(note => note.midi)).toEqual([60, 64]);
@@ -59,12 +59,12 @@ describe('whole-selection keyboard movement', () => {
   });
 
   it('preserves all other note data and input references without mutating frozen sources', () => {
-    const selected = { ...newNote(45.5, 64, 97.75), velocity: .35, pan: -.2, detune: 17, height: 3.5, instrumentId: 'bell', midiSource: { onOrder: 7, offOrder: 11, releaseVelocity: 52, offSourceTrack: 3 } };
+    const selected = { ...newNote(46, 64, 98), velocity: .35, pan: -.2, detune: 17, height: 3.5, instrumentId: 'bell', midiSource: { onOrder: 7, offOrder: 11, releaseVelocity: 52, offSourceTrack: 3 } };
     const unselected = newNote(90, 70), notes = [selected, unselected], before = structuredClone(notes);
     Object.freeze(selected.midiSource); Object.freeze(selected); Object.freeze(unselected); Object.freeze(notes);
     const moved = moveSelectedNotes(notes, new Set([selected.id]), 15.25, -2);
     expect(moved).not.toBe(notes); expect(moved[0]).not.toBe(selected); expect(moved[1]).toBe(unselected);
-    expect(moved[0]).toEqual({ ...before[0], tick: 60.75, midi: 62 });
+    expect(moved[0]).toEqual({ ...before[0], tick: 61, midi: 62 });
     expect(moved[0].midiSource).toBe(selected.midiSource);
     expect(notes).toEqual(before);
   });

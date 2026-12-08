@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { openNbsx, saveNbsx } from '../src/core/container';
-import { createProject, flattenNotes, projectDiagnostics, validateProject } from '../src/core/project';
+import { createProject, flattenNotes, projectDiagnostics, validateLegacyProject, validateProject } from '../src/core/project';
 import type { FlatNote, Note, Project } from '../src/core/types';
 
 const note = (id: string, tick: number, midi = 66): Note => ({
-  id, tick, midi, duration: 1.25, velocity: .75, pan: -.125, height: .5, detune: -7.25,
+  id, tick, midi, duration: 1, velocity: .75, pan: -.125, height: .5, detune: -7.25,
 });
 
 function fixture(period = 4, length = 12, offset = 0): Project {
@@ -85,7 +85,7 @@ describe('actual note expansion and recoverable limits', () => {
     const random = seededRandom(0x7a31b9e2);
     for (let index = 0; index < 160; index++) {
       const project = randomFixture(index, random), before = structuredClone(project);
-      validateProject(project);
+      validateLegacyProject(project);
       for (const includeMuted of [false, true]) {
         expect(flattenNotes(project, includeMuted), `seeded case ${index}, includeMuted=${includeMuted}`)
           .toEqual(naiveCycleMajor(project, includeMuted));
@@ -119,7 +119,7 @@ describe('actual note expansion and recoverable limits', () => {
       const project = fixture(example.period, example.length, example.offset);
       project.regions[0].start = example.start;
       project.patterns[0].notes = example.ticks.map((tick, index) => note(`decimal-${index}`, tick));
-      validateProject(project);
+      validateLegacyProject(project);
       expect(flattenNotes(project)).toEqual(naiveCycleMajor(project, false));
     }
   });
@@ -191,8 +191,8 @@ describe('actual note expansion and recoverable limits', () => {
     project.instruments.push({ ...project.instruments[0], id: 'custom-fixture', name: 'Custom', assetId: 'sample-fixture' });
     project.patterns[0].notes[0].instrumentId = 'custom-fixture';
     project.patterns[0].notes[0].midiSource = { onOrder: 4, offOrder: 8, releaseVelocity: 53, offSourceTrack: 2 };
-    project.patterns[0].midiEvents = [{ id: 'preserved-controller', tick: 2.5, order: 3, sourceTrack: 2, event: { deltaTime: 0, type: 'controller', channel: 4, controllerType: 64, value: 127 } }];
-    project.tempos.push({ tick: 3.25, bpm: 137.5 });
+    project.patterns[0].midiEvents = [{ id: 'preserved-controller', tick: 3, order: 3, sourceTrack: 2, event: { deltaTime: 0, type: 'controller', channel: 4, controllerType: 64, value: 127 } }];
+    project.tempos.push({ tick: 3, bpm: 137.5 });
     project.provenance = { kind: 'midi', filename: 'source.mid', metadata: { retained: [1, 'value'] } };
     const before = structuredClone(project);
     const opened = openNbsx(saveNbsx(project));

@@ -210,7 +210,7 @@ describe('RegionClip cross-track gesture callbacks (no physical input)', () => {
     const node = state.render(), token = state.onTrackDropPreview.mock.calls[0][0];
     expect(state.thumbnail(node).props.region).toMatchObject({ trackId: target.id, start });
     expect(node.props.style.transform).toBe(`translateY(${(destination - source) * 52}px)`);
-    expect(node.props.style.backgroundColor).toBe(target.color); expect(node.props['data-drop-track-id']).toBe(target.id);
+    expect(node.props.style['--voice']).toBe(target.color); expect(node.props['data-drop-track-id']).toBe(target.id);
     expect(node.props.children.find((child: any) => child?.props?.role === 'status')?.props.children).toEqual([`→ ${target.name}`]);
     expect(state.onRegionChange).not.toHaveBeenCalled(); expect(state.project).toEqual(state.original);
     node.props.onPointerUp(event(state, x, yFor(state, destination)));

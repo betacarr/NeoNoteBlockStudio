@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { canvasTokens } from './canvas-tokens';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { Instrument, Note, Pattern, Region, ShortcutPreset, Track } from '../core/types';
 import { clamp, newNote } from '../core/project';
@@ -12,6 +13,12 @@ import { clampPianoZoom, planPianoView, planPianoRowZoom, pianoRowHeaderWidth, p
 import { PianoNoteIndex } from './piano-note-index';
 import { previewPianoNotes } from './piano-preview';
 import { NoteDeletionFeedback, deletionFeedbackCandidates } from './note-deletion-feedback';
+import { PIANO_DRAW_FEEDBACK_MS, PIANO_PASTE_FEEDBACK_MS, type PianoEditFeedback } from './piano-edit-feedback';
+import type { ActivityVisual, GamePoint } from '../agent/activity-types';
+import type { TempoMap } from '../core/time';
+import { paintPianoAgentNotes, paintPianoAgentUnderlay, pianoAgentDuration, pianoAgentFrame, pianoAgentMatches, pianoAgentNote, planPianoAgentActivity, type PianoAgentPlan } from './piano-agent-activity';
+import { planPianoGameInspection } from './piano-game-tick';
+import { PianoGameTickRuler } from './PianoGameTickRuler';
 
 export type Tool = 'draw' | 'select' | 'erase';
 interface Props {
@@ -21,6 +28,10 @@ interface Props {
   snap: number; noteLength: number; zoom: number; playhead: number; meter: MeterMap; origin: number;
   preset: ShortcutPreset; region?: Region;
   viewKey?: string; viewRequest?: { id: number; mode: 'all' | 'selection' };
+  editFeedback?: PianoEditFeedback;
+  agentVisual?: ActivityVisual;
+  tempo?: TempoMap;
+  onCloseAgentGame?: () => void;
   /** Empty mapped tracks locate their trigger register without adding source notes. */
   guidePitches?: number[];
   gestureOwner?: object; getGestureOwner?: () => object;
@@ -38,6 +49,7 @@ interface Drag {
   notes: Note[]; ids: Set<string>; added?: Note; anchorTick: number; deltaTick: number; deltaPitch: number; value: number;
   region?: Region; patch?: Partial<Region>;
   moved?: boolean;
+  seekTick?: number;
   selectionBefore: Set<string>;
   target: { patternId: string; trackId: string; region: Region | undefined; owner?: object };
   erasePoint?: Point;
@@ -50,6 +62,8 @@ interface Drag {
 interface NoteContextMenu {
   x: number; y: number; ids: Set<string>; notes: Note[]; patternId: string; trackId: string; region?: Region; owner?: object;
 }
+type LocalEditAction = { kind: 'draw'; id: string } | { kind: 'delete'; ids: ReadonlySet<string> };
+type PasteAction = Extract<PianoEditFeedback['action'], { kind: 'paste' }>;
 const TIMELINE = 26, RULER = 42, ROW = 18, VELOCITY = 78;
 const black = (midi: number) => [1, 3, 6, 8, 10].includes(midi % 12);
 
@@ -57,6 +71,8 @@ export function PianoRoll(props: Props) {
   const canvasId = useId();
   const canvas = useRef<HTMLCanvasElement>(null), container = useRef<HTMLDivElement>(null);
   const size = useRef({ width: 800, height: 400 });
+  // Keep the pitch grid usable when the mixer shares a short window.
+  const velocityHeight = () => clamp(size.current.height - RULER - 60, 34, VELOCITY);
   const scroll = useRef({ x: 0, y: (127 - 84) * ROW });
   const rowHeight = useRef(ROW);
   const [viewport, setViewport] = useState({ width: 800, height: 400, x: 0, y: scroll.current.y, rowHeight: ROW });
@@ -66,12 +82,24 @@ export function PianoRoll(props: Props) {
   const drag = useRef<Drag | null>(null);
   const animation = useRef(0);
   const deletion = useRef(new NoteDeletionFeedback());
-  const deletionAnimation = useRef(0), reducedMotion = useRef(true);
-  const visibleBeforeDelete = useRef<{ note: Note; color: string }[]>([]);
+  const feedbackAnimation = useRef(0), reducedMotion = useRef(true);
+  const agentAnimation = useRef(0);
+  const agentExpiry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const agentFeedback = useRef<{ entry: ActivityVisual['entry']; key: string; start: number; plan?: PianoAgentPlan } | undefined>(undefined);
+  const drawFeedback = useRef(new Map<string, number>());
+  const pasteFeedback = useRef<{ bounds: PasteAction['bounds']; until: number } | null>(null);
+  const pendingLocalFeedback = useRef<{ notes: readonly Note[]; action: LocalEditAction } | null>(null);
+  const consumedFeedback = useRef(new WeakSet(props.editFeedback ? [props.editFeedback] : []));
   const erasePreviewed = useRef(new Set<string>());
-  const deletionSource = useRef(props.pattern.notes);
-  const deletionOwner = useRef<unknown[]>([]);
+  const feedbackSource = useRef(props.pattern.notes);
+  const feedbackOwner = useRef<unknown[]>([]);
+  const feedbackFrame = useRef<{ index: PianoNoteIndex; selected: ReadonlySet<string> } | undefined>(undefined);
   const current = useRef(props); current.current = props;
+  const gameEntry = props.agentVisual?.inspectGame ? props.agentVisual.entry : undefined;
+  const gamePoint = props.agentVisual?.gamePoint;
+  const gameInspection = useMemo(() => gameEntry && planPianoGameInspection(gameEntry, props.pattern.id, props.track.id, props.pattern.length, props.region, gamePoint),
+    [gameEntry, props.pattern.id, props.track.id, props.pattern.length, props.region, gamePoint]);
+  const gameNotes = useMemo(() => new Map(gameInspection?.points.map(point => [point.id, point])), [gameInspection]);
   const [contextMenu, setContextMenu] = useState<NoteContextMenu | null>(null);
   const menuElement = useRef<HTMLDivElement>(null);
   // Keep only the current immutable source index, rather than retaining one per undo state.
@@ -82,15 +110,27 @@ export function PianoRoll(props: Props) {
     return indexedNotes.current;
   };
   const drawRef = useRef<() => void>(() => {});
-  function clearDeletionFeedback() {
-    deletion.current.clear(); erasePreviewed.current.clear(); visibleBeforeDelete.current = [];
-    cancelAnimationFrame(deletionAnimation.current); deletionAnimation.current = 0;
+  function clearEditFeedback() {
+    deletion.current.clear(); erasePreviewed.current.clear();
+    drawFeedback.current.clear(); pasteFeedback.current = null; pendingLocalFeedback.current = null;
+    cancelAnimationFrame(feedbackAnimation.current); feedbackAnimation.current = 0;
   }
-  function animateDeletion() {
-    if (deletionAnimation.current || !deletion.current.size || reducedMotion.current) return;
-    deletionAnimation.current = requestAnimationFrame(() => {
-      deletionAnimation.current = 0; drawRef.current(); animateDeletion();
+  function animateFeedback() {
+    if (feedbackAnimation.current || reducedMotion.current || !(deletion.current.size || drawFeedback.current.size || pasteFeedback.current)) return;
+    feedbackAnimation.current = requestAnimationFrame(() => {
+      feedbackAnimation.current = 0; drawRef.current();
     });
+  }
+  function stopAgentFeedback() {
+    if (agentAnimation.current) { cancelAnimationFrame(agentAnimation.current); agentAnimation.current = 0; }
+    if (agentExpiry.current !== undefined) clearTimeout(agentExpiry.current);
+    agentExpiry.current = undefined;
+  }
+  function editWithFeedback(p: Props, label: string, change: (notes: Note[]) => Note[], action?: LocalEditAction) {
+    if (action && !reducedMotion.current) pendingLocalFeedback.current = { notes: p.pattern.notes, action };
+    const accepted = p.onEdit(label, change) !== false;
+    if (!accepted && action) pendingLocalFeedback.current = null;
+    return accepted;
   }
   const keyboardWidth = () => pianoRowHeaderWidth(!!current.current.drumRows);
   const scale = () => current.current.zoom / current.current.ppq;
@@ -99,7 +139,7 @@ export function PianoRoll(props: Props) {
   const position = (e: { clientX: number; clientY: number }) => { const rect = canvas.current!.getBoundingClientRect(); return { x: e.clientX - rect.left, y: e.clientY - rect.top }; };
   const toTick = (x: number) => Math.max(0, pianoGridTick(x, scroll.current.x, current.current.ppq, current.current.zoom, keyboardWidth()));
   const toPitch = (y: number) => clamp(127 - Math.floor((y - RULER + scroll.current.y) / rowHeight.current), 0, 127);
-  const rectFor = (note: Note) => ({ x: pianoGridX(note.tick, scroll.current.x, current.current.ppq, current.current.zoom, keyboardWidth()), y: RULER + (127 - note.midi) * rowHeight.current - scroll.current.y, width: Math.max(6, note.duration * scale()), height: Math.max(1, rowHeight.current - 2) });
+  const rectFor = (note: Pick<Note, 'tick' | 'duration' | 'midi'>) => ({ x: pianoGridX(note.tick, scroll.current.x, current.current.ppq, current.current.zoom, keyboardWidth()), y: RULER + (127 - note.midi) * rowHeight.current - scroll.current.y, width: Math.max(6, note.duration * scale()), height: Math.max(1, rowHeight.current - 2) });
   const rawTick = (x: number) => pianoGridTick(x, scroll.current.x, current.current.ppq, current.current.zoom, keyboardWidth());
   const queryFor = (x1: number, y1: number, x2: number, y2: number) => {
     const start = rawTick(Math.min(x1, x2)), end = rawTick(Math.max(x1, x2));
@@ -129,7 +169,7 @@ export function PianoRoll(props: Props) {
     drawRef.current();
   }
   const viewportWidth = () => Math.max(1, size.current.width - keyboardWidth());
-  const viewportHeight = () => Math.max(1, size.current.height - RULER - VELOCITY);
+  const viewportHeight = () => Math.max(1, size.current.height - RULER - velocityHeight());
   const previewRegion = () => {
     const active = drag.current;
     return active?.region && active.patch ? { ...active.region, ...active.patch } : current.current.region;
@@ -201,6 +241,14 @@ export function PianoRoll(props: Props) {
     }
   };
   const placedNote = (active: Drag) => active.added && dragPlacedNote(active.added, current.current.preset, active.deltaTick, active.deltaPitch, snap(toTick(active.point.x)) + step());
+  const locateGamePoint = (point: GamePoint) => {
+    const p = current.current;
+    const x = point.localTick * scale() - viewportWidth() * .38;
+    const y = (127 - point.midi + .5) * rowHeight.current - viewportHeight() * .5;
+    cancelDrag();
+    setScroll(x, y);
+    p.onSeek(point.absoluteTick);
+  };
 
   drawRef.current = () => {
     const element = canvas.current; if (!element) return;
@@ -211,150 +259,256 @@ export function PianoRoll(props: Props) {
     // gestureOwner changes on ordinary commits; it is deliberately not an
     // animation scope. Document navigation is represented by viewKey instead.
     const now = performance.now(), owner = [p.viewKey,p.pattern.id,p.track.id,p.region?.id,!!p.drumRows];
-    if (owner.some((value,index) => value !== deletionOwner.current[index])) {
-      clearDeletionFeedback(); deletionOwner.current = owner; deletionSource.current = p.pattern.notes;
-    }
-    if (deletionSource.current !== p.pattern.notes) {
-      // Scan IDs once per immutable edit, never on animation frames.
-      const liveIds = new Set(p.pattern.notes.map(note => note.id));
-      deletion.current.restore(liveIds);
-      deletion.current.enqueue(visibleBeforeDelete.current.filter(item => !liveIds.has(item.note.id) && !erasePreviewed.current.has(item.note.id)),now,reducedMotion.current);
-      deletionSource.current = p.pattern.notes;
-      if (active?.kind !== 'erase') erasePreviewed.current.clear();
+    const changedOwner = owner.some((value,index) => value !== feedbackOwner.current[index]);
+    const external = p.editFeedback && !consumedFeedback.current.has(p.editFeedback) ? p.editFeedback : undefined;
+    if (external) consumedFeedback.current.add(external);
+    if (changedOwner) {
+      clearEditFeedback(); feedbackOwner.current = owner; feedbackSource.current = p.pattern.notes;
     }
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     if (element.width !== Math.round(w * dpr) || element.height !== Math.round(h * dpr)) { element.width = Math.round(w * dpr); element.height = Math.round(h * dpr); }
     context.setTransform(dpr, 0, 0, dpr, 0, 0); context.clearRect(0, 0, w, h);
-    context.fillStyle = '#252629'; context.fillRect(0, 0, w, h);
-    const noteBottom = h - VELOCITY;
+    const colors = canvasTokens();
+    context.fillStyle = colors['bg-canvas']; context.fillRect(0, 0, w, h);
+    const velocityLane = velocityHeight(), noteBottom = h - velocityLane;
+    const geometry = { left: keyboardWidth(), right: w, top: RULER, bottom: noteBottom,
+      x: (tick: number) => pianoGridX(tick, scroll.current.x, p.ppq, p.zoom, keyboardWidth()), rect: rectFor,
+      visibleTicks: { start: rawTick(keyboardWidth()), end: rawTick(w) } };
+    const visual = p.agentVisual;
+    if (visual) {
+      const entry = visual.entry, key = p.viewKey ?? `${p.pattern.id}:${p.track.id}:${p.region?.id ?? ''}`;
+      if (agentFeedback.current?.entry !== entry || agentFeedback.current.key !== key) {
+        stopAgentFeedback();
+        agentFeedback.current = { entry, key, start: now, plan: planPianoAgentActivity(entry, p.pattern.id, p.track.id, p.pattern.length, p.region, p.meter, p.tempo) };
+      }
+    } else if (agentFeedback.current) {
+      stopAgentFeedback();
+      agentFeedback.current = undefined;
+    }
+    const started = agentFeedback.current?.start ?? now;
+    const agent = active ? undefined : agentFeedback.current?.plan;
+    const agentFrame = agent && visual ? pianoAgentFrame(agent, now - started, visual.motion, reducedMotion.current) : undefined;
+    if (agent && agentFrame?.active && visual) {
+      if (agentFrame.animate) {
+        if (agentExpiry.current !== undefined) { clearTimeout(agentExpiry.current); agentExpiry.current = undefined; }
+        if (!agentAnimation.current) agentAnimation.current = requestAnimationFrame(() => { agentAnimation.current = 0; drawRef.current(); });
+      } else if (agentExpiry.current === undefined) {
+        cancelAnimationFrame(agentAnimation.current); agentAnimation.current = 0;
+        agentExpiry.current = setTimeout(() => {
+          agentExpiry.current = undefined;
+          drawRef.current();
+        }, Math.max(1, pianoAgentDuration(agent, visual.motion, reducedMotion.current) - (now - started)));
+      }
+    } else stopAgentFeedback();
+    const animatedIds = agent && agentFrame?.active && !agent.preview ? agent.changes : undefined;
+    const animatedNotes = animatedIds?.size && agent ? new Map(noteIndex().forIds(agent.ids).map(note => [note.id, note])) : undefined;
+    if (element.dataset) {
+      element.dataset.agentActivity = agentFrame?.active ? agent?.preview ? 'preview' : agent?.ranges.length ? 'scan' : 'edit' : 'idle';
+      element.dataset.agentActivityCount = String(agentFrame?.active ? agent?.count ?? 0 : 0);
+      element.dataset.agentActivityProgress = String(agentFrame?.move ?? 1);
+    }
     context.save(); context.beginPath(); context.rect(keyboardWidth(), RULER, w - keyboardWidth(), noteBottom - RULER); context.clip();
     for (let row = Math.max(0, Math.floor(scroll.current.y / ROW)); row <= Math.min(127, Math.ceil((scroll.current.y + noteBottom) / ROW)); row++) {
       const midi = 127 - row, y = RULER + row * ROW - scroll.current.y;
-      context.fillStyle = p.drumRows ? (p.drumRows.some(row => row.midi === midi && row.mapped) ? '#293731' : '#292c30') : black(midi) ? '#26272a' : '#2c2d30'; context.fillRect(keyboardWidth(), y, w - keyboardWidth(), ROW);
+      context.fillStyle = p.drumRows ? (p.drumRows.some(row => row.midi === midi && row.mapped) ? colors['accent-soft'] : colors['bg-well']) : black(midi) ? colors['bg-well'] : colors['bg-canvas']; context.fillRect(keyboardWidth(), y, w - keyboardWidth(), ROW);
       const range = p.drumRows ? rowLabels.get(midi)?.range ?? 'unmapped' : inNoteBlockRange(midi, rootMidi) ? 'in' : 'out';
-      if (range !== 'in') { context.fillStyle = range === 'mixed' ? '#00000032' : '#00000070'; context.fillRect(keyboardWidth(), y, w - keyboardWidth(), ROW); }
-      context.strokeStyle = midi % 12 === 0 ? '#4c4e52' : '#323438'; context.beginPath(); context.moveTo(keyboardWidth(), y + ROW); context.lineTo(w, y + ROW); context.stroke();
+      if (range !== 'in') { context.fillStyle = range === 'mixed' ? `color-mix(in srgb, ${colors['bg-canvas']} 25%, transparent)` : `color-mix(in srgb, ${colors['bg-canvas']} 48%, transparent)`; context.fillRect(keyboardWidth(), y, w - keyboardWidth(), ROW); }
+      context.strokeStyle = midi % 12 === 0 ? colors['border-strong'] : colors['border-subtle']; context.beginPath(); context.moveTo(keyboardWidth(), y + ROW); context.lineTo(w, y + ROW); context.stroke();
     }
     const grid = p.meter.grid(p.origin + scroll.current.x / scale(), p.origin + (scroll.current.x + w - keyboardWidth()) / scale(), scale(), p.snap ? p.ppq * 4 / p.snap : p.ppq / 4);
     for (const mark of grid) {
       const x = keyboardWidth() + (mark.tick - p.origin) * scale() - scroll.current.x;
-      context.strokeStyle = mark.kind === 'bar' ? '#505257' : mark.kind === 'beat' ? '#3e4044' : '#323438';
+      context.strokeStyle = mark.kind === 'bar' ? colors['border-strong'] : mark.kind === 'beat' ? colors['border-subtle'] : colors['border-subtle'];
       context.beginPath(); context.moveTo(x + 0.5, RULER); context.lineTo(x + 0.5, noteBottom); context.stroke();
     }
     const playingRegion = previewRegion(), ranges = regionSourceRanges(p.pattern.length, playingRegion);
     let previousEnd = keyboardWidth();
     for (const range of ranges) {
       const left = keyboardWidth() + range.start * scale() - scroll.current.x, right = keyboardWidth() + range.end * scale() - scroll.current.x;
-      context.fillStyle = '#00000030'; context.fillRect(previousEnd, RULER, Math.max(0, left - previousEnd), noteBottom - RULER);
-      context.fillStyle = '#b1e7cb09'; context.fillRect(left, RULER, right - left, noteBottom - RULER);
+      context.fillStyle = `color-mix(in srgb, ${colors['bg-canvas']} 22%, transparent)`; context.fillRect(previousEnd, RULER, Math.max(0, left - previousEnd), noteBottom - RULER);
+      context.fillStyle = colors['glass-control']; context.fillRect(left, RULER, right - left, noteBottom - RULER);
       previousEnd = Math.max(previousEnd, right);
     }
-    context.fillStyle = '#00000030'; context.fillRect(previousEnd, RULER, Math.max(0, w - previousEnd), noteBottom - RULER);
+    context.fillStyle = `color-mix(in srgb, ${colors['bg-canvas']} 22%, transparent)`; context.fillRect(previousEnd, RULER, Math.max(0, w - previousEnd), noteBottom - RULER);
+    if (agent && agentFrame) paintPianoAgentUnderlay(context, agent, agentFrame, geometry);
     const query = queryFor(keyboardWidth(), RULER, w, noteBottom);
-    const visible = noteIndex().query(query).filter(note => { const rect=rectFor(note); return rect.x+rect.width>=keyboardWidth() && rect.x<=w && rect.y+rect.height>=RULER && rect.y<noteBottom; });
-    visibleBeforeDelete.current = deletionFeedbackCandidates(visible,p.selected,p.track.color);
-    if (active?.kind === 'erase') {
-      const erased = visible.filter(note => active.ids.has(note.id) && !erasePreviewed.current.has(note.id)).slice(0,256).map(note => ({note,color:p.selected.has(note.id)?'#e3f5eb':p.track.color}));
+    const previousFrame = feedbackFrame.current;
+    const index = noteIndex();
+    if (previousFrame?.index !== index || previousFrame.selected !== p.selected) feedbackFrame.current = { index, selected: p.selected };
+    if (feedbackSource.current !== p.pattern.notes) {
+      const pending = pendingLocalFeedback.current;
+      const action = external && external.notes === p.pattern.notes && external.viewKey === p.viewKey ? external.action
+        : pending?.notes === feedbackSource.current ? pending.action : undefined;
+      if (!action || reducedMotion.current) clearEditFeedback();
+      else if (action.kind === 'draw') {
+        if (index.forIds(new Set([action.id])).length) {
+          if (drawFeedback.current.size >= 256) drawFeedback.current.delete(drawFeedback.current.keys().next().value!);
+          drawFeedback.current.set(action.id, now + PIANO_DRAW_FEEDBACK_MS);
+        }
+      } else if (action.kind === 'paste') {
+        pasteFeedback.current = { bounds: action.bounds, until: now + PIANO_PASTE_FEEDBACK_MS };
+      } else if (previousFrame?.index.notes === feedbackSource.current) {
+        const candidates = deletionFeedbackCandidates(previousFrame.index.query(query).filter(note => action.ids.has(note.id) && !erasePreviewed.current.has(note.id)), previousFrame.selected, p.track.color);
+        const retained = new Set(index.forIds(new Set(candidates.map(item => item.note.id))).map(note => note.id));
+        deletion.current.enqueue(candidates.filter(item => !retained.has(item.note.id)), now, false);
+        for (const note of index.forIds(erasePreviewed.current)) deletion.current.remove(new Set([note.id]));
+      }
+      pendingLocalFeedback.current = null;
+      erasePreviewed.current.clear();
+      feedbackSource.current = p.pattern.notes;
+    }
+    if (active?.kind === 'erase' && !reducedMotion.current) {
+      const erased = index.query(query).filter(note => active.ids.has(note.id) && !erasePreviewed.current.has(note.id)).slice(0,256).map(note => ({note,color:p.selected.has(note.id)?colors['accent']:p.track.color}));
       deletion.current.enqueue(erased,now,reducedMotion.current);
       for (const item of erased) erasePreviewed.current.add(item.note.id);
     }
+    for (const [id, until] of drawFeedback.current) if (now >= until) drawFeedback.current.delete(id);
+    if (pasteFeedback.current && now >= pasteFeedback.current.until) pasteFeedback.current = null;
     const ghostFrames = deletion.current.frame(now);
     if (element.dataset) {
       element.dataset.deletionFeedbackCount = String(ghostFrames.length);
       element.dataset.deletionFeedbackProgress = String(ghostFrames.length ? Math.max(...ghostFrames.map(ghost=>ghost.progress)) : 1);
       element.dataset.deletionFeedbackActive = String(ghostFrames.length > 0);
+      element.dataset.drawFeedbackCount = String(drawFeedback.current.size);
+      element.dataset.pasteFeedbackActive = String(!!pasteFeedback.current);
       element.dataset.copyPreviewCount = String(active?.copyIds?.size ?? 0);
     }
     // Ghosts precede live notes, so immediate redraw at the same position wins.
     for (const ghost of ghostFrames) {
       const rect=rectFor(ghost.note), width=Math.max(1,(rect.width-2)*ghost.scale), height=Math.max(.5,rect.height*ghost.scale);
       context.globalAlpha=ghost.opacity; context.fillStyle=ghost.color; context.beginPath();
-      context.roundRect(rect.x+1+(rect.width-2-width)/2,rect.y+1+(rect.height-height)/2,width,height,2); context.fill();
+      context.roundRect(rect.x+1+(rect.width-2-width)/2,rect.y+1+(rect.height-height)/2,width,height,parseFloat(colors['radius-note'])); context.fill();
     }
     context.globalAlpha=1;
-    animateDeletion();
     const preview = active ? { ...active, addedPreview: placedNote(active) } : null;
-    const notes = previewPianoNotes(noteIndex(), active?.selection, preview, query, 'body');
-    for (const note of notes) {
+    const drawNotes = (lane: 'body' | 'velocity') => {
+      const notes = previewPianoNotes(index, active?.selection, preview, query, lane);
+      if (!animatedNotes || !agentFrame || agentFrame.move >= 1) return notes;
+      const visible = new Set(notes.map(note => note.id));
+      return [...notes, ...[...animatedNotes.values()].filter(note => !visible.has(note.id))];
+    };
+    for (const source of drawNotes('body')) {
+      const change = animatedIds?.get(source.id);
+      const note = pianoAgentNote(source, change, agentFrame?.move ?? 1);
       const r = rectFor(note); if (r.x + r.width < keyboardWidth() || r.x > w || r.y + ROW < RULER || r.y > noteBottom) continue;
       const selected = active?.kind !== 'select' && (active?.copyIds ? active.copiedSelection?.has(note.id) : p.selected.has(note.id));
       context.globalAlpha = (0.55 + note.velocity * 0.45) * (ranges.some(range => note.tick >= range.start && note.tick < range.end) ? 1 : .35);
-      context.fillStyle = selected ? '#e3f5eb' : p.track.color; context.beginPath(); context.roundRect(r.x + 1, r.y + 1, r.width - 2, r.height, 2); context.fill(); context.globalAlpha = 1;
-      context.fillStyle = selected ? '#273c32' : '#1f352d';
-      if (r.width > 30 && ROW >= 12) { context.font = '10px "Segoe UI", sans-serif'; context.fillText(p.drumRows ? rowLabels.get(note.midi)?.mappingName ?? '未映射' : noteName(note.midi), r.x + 5, r.y + 12, Math.max(1,r.width-10)); }
-      if (r.width > 12 && ROW >= 6) { context.fillStyle = 'rgba(0,0,0,.2)'; context.fillRect(r.x + r.width - 4, r.y + 3, 1, Math.min(10, ROW - 4)); }
-      if (!p.drumRows && !inNoteBlockRange(note.midi + note.detune / 100, (p.instruments ?? INSTRUMENTS).find(instrument => instrument.id === (note.instrumentId ?? p.track.instrumentId))?.rootMidi ?? 66)) { context.fillStyle = '#f0c373'; context.fillRect(r.x + 1, r.y + 1, Math.min(r.width - 2, 12), 2); }
+      if (agentFrame?.animate && change?.after && !change.before && pianoAgentMatches(source, change.after)) context.globalAlpha *= .3 + agentFrame.move * .7;
+      context.fillStyle = p.track.color;
+      context.beginPath();
+      context.roundRect(r.x + 1, r.y + 1, r.width - 2, r.height, parseFloat(colors['radius-note']));
+      context.fill();
+      context.globalAlpha = 1;
+      if (selected) {
+        context.strokeStyle = colors['accent'];
+        context.lineWidth = 1.5;
+        context.stroke();
+        context.lineWidth = 1;
+      }
+      context.fillStyle = colors['accent-fg'];
+      if (r.width > 21 && ROW >= 12) { context.font = '10px "Segoe UI", sans-serif'; const midi = Math.round(note.midi); context.fillText(p.drumRows ? rowLabels.get(midi)?.mappingName ?? '未映射' : noteName(midi), r.x + 5, r.y + 12, Math.max(1,r.width-10)); }
+      if (r.width > 12 && ROW >= 6) { context.fillStyle = colors['bg-well']; context.fillRect(r.x + r.width - 4, r.y + 3, 1, Math.min(10, ROW - 4)); }
+      if (!p.drumRows && !inNoteBlockRange(note.midi + note.detune / 100, (p.instruments ?? INSTRUMENTS).find(instrument => instrument.id === (note.instrumentId ?? p.track.instrumentId))?.rootMidi ?? 66)) { context.fillStyle = colors['state-warning']; context.fillRect(r.x + 1, r.y + 1, Math.min(r.width - 2, 12), 2); }
+      const until = drawFeedback.current.get(note.id);
+      if (until !== undefined) {
+        context.fillStyle = colors['accent'];
+        context.globalAlpha = .7 * (until - now) / PIANO_DRAW_FEEDBACK_MS;
+        context.fillRect(r.x + 2, r.y + 1, r.width - 4, 1);
+        context.globalAlpha = 1;
+      }
+      const gamePoint = !active && gameNotes.get(source.id);
+      if (gamePoint && gamePoint.notesAtGameTick > 1 && gamePoint.midi === source.midi && gamePoint.localTick === source.tick) {
+        const collision = gamePoint.distinctOnsetsAtGameTick > 1;
+        context.strokeStyle = collision ? colors['state-warning'] : colors['fg-secondary'];
+        context.globalAlpha = collision ? .94 : .65;
+        context.strokeRect(r.x + 1.5, r.y + 1.5, Math.max(1, r.width - 3), Math.max(1, r.height - 1));
+        context.fillStyle = context.strokeStyle;
+        context.fillRect(r.x + 1, r.y + 1, Math.min(3, r.width - 2), r.height);
+        context.globalAlpha = 1;
+      }
     }
+    if (agent && agentFrame) paintPianoAgentNotes(context, agent, agentFrame, geometry, animatedNotes ?? new Map());
+    if (pasteFeedback.current) {
+      const { bounds, until } = pasteFeedback.current;
+      const xAt = (tick: number) => keyboardWidth() + tick * scale() - scroll.current.x;
+      const left = xAt(bounds.start) - 2;
+      const right = Math.max(xAt(bounds.end), xAt(bounds.lastOnset) + 6) + 2;
+      const top = RULER + (127 - bounds.high) * ROW - scroll.current.y - 1;
+      const bottom = RULER + (127 - bounds.low) * ROW - scroll.current.y + Math.max(1, ROW - 2) + 3;
+      context.strokeStyle = colors['accent'];
+      context.globalAlpha = (until - now) / PIANO_PASTE_FEEDBACK_MS;
+      context.strokeRect(left + .5, top + .5, right - left, bottom - top);
+      context.globalAlpha = 1;
+    }
+    animateFeedback();
     if (active?.kind === 'select') {
-      context.strokeStyle = '#a6ceb8'; context.fillStyle = '#a6ceb822';
+      context.strokeStyle = colors['accent']; context.fillStyle = colors['accent-soft'];
       const origin = { x: active.origin.x + active.scroll.x - scroll.current.x, y: active.origin.y + active.scroll.y - scroll.current.y };
       const x = Math.min(origin.x, active.point.x), y = Math.min(origin.y, active.point.y), width = Math.abs(active.point.x - origin.x), height = Math.abs(active.point.y - origin.y);
       context.fillRect(x, y, width, height); context.strokeRect(x + .5, y + .5, width, height);
     }
-    if (active?.copyIds) { context.fillStyle = '#e3f5eb'; context.font = '11px "Segoe UI", sans-serif'; context.fillText(`复制 ${active.copyIds.size} 个音符 · Esc 取消`, keyboardWidth() + 12, noteBottom - 10); }
-    context.strokeStyle = '#9cd9b9'; context.lineWidth = 1;
+    if (active?.copyIds) { context.fillStyle = colors['accent']; context.font = '11px "Segoe UI", sans-serif'; context.fillText(`复制 ${active.copyIds.size} 个音符 · Esc 取消`, keyboardWidth() + 12, noteBottom - 10); }
+    context.strokeStyle = colors['fg-muted']; context.lineWidth = 1;
     for (const range of ranges) {
       const left = keyboardWidth() + range.start * scale() - scroll.current.x, right = keyboardWidth() + range.end * scale() - scroll.current.x;
       context.strokeRect(left + .5, RULER + 1.5, right - left - 1, noteBottom - RULER - 3);
-      const labelX = Math.max(keyboardWidth() + 7, left + 7);
-      if (right - labelX > 120) { context.fillStyle = '#9cd9b9'; context.font = '10px "Segoe UI", sans-serif'; context.fillText(playingRegion?.loop ? '当前副本源音符范围 · 循环' : '当前副本播放范围', labelX, RULER + 15); }
     }
     const sourceEndX = keyboardWidth() + p.pattern.length * scale() - scroll.current.x;
-    context.strokeStyle = '#c9ad76'; context.setLineDash([4, 4]); context.beginPath(); context.moveTo(sourceEndX + .5, RULER); context.lineTo(sourceEndX + .5, noteBottom); context.stroke(); context.setLineDash([]);
-    if (sourceEndX > keyboardWidth() + 86 && sourceEndX < w + 80) { context.fillStyle = '#c9ad76'; context.font = '10px "Segoe UI", sans-serif'; context.fillText('源片段结束', sourceEndX - 72, noteBottom - 9); }
+    context.strokeStyle = colors['fg-secondary']; context.setLineDash([4, 4]); context.beginPath(); context.moveTo(sourceEndX + .5, RULER); context.lineTo(sourceEndX + .5, noteBottom); context.stroke(); context.setLineDash([]);
     context.restore();
-    context.fillStyle = '#202124'; context.fillRect(0, 0, w, RULER);
+    context.fillStyle = colors['bg-well']; context.fillRect(0, 0, w, RULER);
     context.font = '10px "Segoe UI", sans-serif';
     let previousLabelEnd = -Infinity;
     for (const mark of grid) {
       const x = keyboardWidth() + (mark.tick - p.origin) * scale() - scroll.current.x;
       if (x < keyboardWidth() || !mark.label) continue;
-      context.strokeStyle = mark.kind === 'bar' ? '#505257' : '#34363a'; context.beginPath(); context.moveTo(x + .5, 0); context.lineTo(x + .5, RULER); context.stroke();
+      context.strokeStyle = mark.kind === 'bar' ? colors['border-strong'] : colors['border-subtle']; context.beginPath(); context.moveTo(x + .5, 0); context.lineTo(x + .5, RULER); context.stroke();
       const label = mark.signature ? `${mark.label} · ${mark.signature}` : mark.label;
       if (x + 6 < previousLabelEnd) continue;
-      context.fillStyle = mark.kind === 'bar' ? '#d8dadc' : '#777a80'; context.fillText(label, x + 6, 17); previousLabelEnd = x + 14 + context.measureText(label).width;
+      context.fillStyle = mark.kind === 'bar' ? colors['fg-primary'] : colors['fg-muted']; context.fillText(label, x + 6, 17); previousLabelEnd = x + 14 + context.measureText(label).width;
     }
     context.save(); context.beginPath(); context.rect(keyboardWidth(), TIMELINE, w - keyboardWidth(), RULER - TIMELINE); context.clip();
-    context.fillStyle = '#181b1a'; context.fillRect(keyboardWidth(), TIMELINE, w - keyboardWidth(), RULER - TIMELINE);
+    context.fillStyle = colors['bg-canvas']; context.fillRect(keyboardWidth(), TIMELINE, w - keyboardWidth(), RULER - TIMELINE);
     const playback = playbackBounds(), rangeLeft = keyboardWidth() + playback.start * scale() - scroll.current.x, rangeRight = keyboardWidth() + playback.end * scale() - scroll.current.x;
-    context.fillStyle = '#344b3e'; context.fillRect(rangeLeft, TIMELINE + 1, rangeRight - rangeLeft, RULER - TIMELINE - 2);
-    context.strokeStyle = '#9cd9b9'; context.strokeRect(rangeLeft + .5, TIMELINE + 1.5, rangeRight - rangeLeft - 1, RULER - TIMELINE - 3);
-    context.fillStyle = p.track.locked ? '#63766a' : '#b2e2c7';
+    context.fillStyle = colors['glass-active']; context.fillRect(rangeLeft, TIMELINE + 1, rangeRight - rangeLeft, RULER - TIMELINE - 2);
+    context.strokeStyle = colors['fg-muted']; context.strokeRect(rangeLeft + .5, TIMELINE + 1.5, rangeRight - rangeLeft - 1, RULER - TIMELINE - 3);
+    context.fillStyle = p.track.locked ? colors['fg-muted'] : colors['fg-secondary'];
     context.fillRect(rangeLeft, TIMELINE + 2, 6, RULER - TIMELINE - 4); context.fillRect(rangeRight - 6, TIMELINE + 2, 6, RULER - TIMELINE - 4);
     const ribbonLabelX = Math.max(keyboardWidth() + 10, rangeLeft + 10);
     if (rangeRight - ribbonLabelX > 94) {
-      context.fillStyle = '#d4e9dc'; context.font = '10px "Segoe UI", sans-serif';
+      context.fillStyle = colors['fg-primary']; context.font = '10px "Segoe UI", sans-serif';
       const label = playingRegion ? `${p.meter.format(playingRegion.start)} — ${p.meter.format(playingRegion.start + playingRegion.length)}${playingRegion.loop ? ' · 循环播放范围' : ' · 播放范围'}` : '副本播放范围';
       context.fillText(label, ribbonLabelX, RULER - 4, Math.max(1, rangeRight - ribbonLabelX - 10));
     }
     context.restore();
-    context.fillStyle = '#202124'; context.fillRect(0, RULER, keyboardWidth(), noteBottom - RULER);
+    context.fillStyle = colors['bg-well']; context.fillRect(0, RULER, keyboardWidth(), noteBottom - RULER);
     for (let row = Math.max(0, Math.floor(scroll.current.y / ROW)); row <= Math.min(127, Math.ceil((scroll.current.y + noteBottom) / ROW)); row++) {
       const midi = 127 - row, y = RULER + row * ROW - scroll.current.y; if (y < RULER - ROW || y > noteBottom) continue;
       context.save(); context.beginPath(); context.rect(0, RULER, keyboardWidth(), noteBottom - RULER); context.clip();
       if (p.drumRows) {
         const row = rowLabels.get(midi), mapped = row?.mapped ?? false;
-        context.fillStyle = mapped ? '#344d43' : '#252b31'; context.fillRect(0,y,keyboardWidth()-1,Math.max(.5,ROW-1));
-        if (mapped) { context.fillStyle = '#98d5b6'; context.fillRect(0,y,3,Math.max(.5,ROW-1)); }
+        context.fillStyle = mapped ? colors['accent-soft'] : colors['bg-well']; context.fillRect(0,y,keyboardWidth()-1,Math.max(.5,ROW-1));
+        if (mapped) { context.fillStyle = colors['accent']; context.fillRect(0,y,3,Math.max(.5,ROW-1)); }
       } else {
-        context.fillStyle = black(midi) ? '#18191b' : '#b9babb'; context.fillRect(0, y, black(midi) ? 38 : keyboardWidth() - 1, Math.max(.5, ROW - 1));
-        context.fillStyle = black(midi) ? '#888c92' : '#3a3c3f'; context.font = '9px "Segoe UI", sans-serif'; if (ROW >= 12 && (midi % 12 === 0 || black(midi)) || ROW >= 1 && midi % 12 === 0) context.fillText(noteName(midi), black(midi) ? 5 : 34, y + Math.min(12, ROW));
+        context.fillStyle = black(midi) ? colors['glass-active'] : colors['fg-secondary']; context.fillRect(0, y, black(midi) ? 38 : keyboardWidth() - 1, Math.max(.5, ROW - 1));
+        context.fillStyle = black(midi) ? colors['fg-secondary'] : colors['accent-fg']; context.font = '9px "Segoe UI", sans-serif'; if (ROW >= 12 && (midi % 12 === 0 || black(midi)) || ROW >= 1 && midi % 12 === 0) context.fillText(noteName(midi), black(midi) ? 5 : 34, y + Math.min(12, ROW));
       }
       context.restore();
     }
-    context.fillStyle = '#202124'; context.fillRect(0, noteBottom, w, VELOCITY);
-    context.strokeStyle = '#44464b'; context.beginPath(); context.moveTo(0, noteBottom + .5); context.lineTo(w, noteBottom + .5); context.stroke();
-    context.fillStyle = '#868990'; context.font = '10px "Segoe UI", sans-serif'; context.fillText('力度', 14, noteBottom + 20);
-    for (const note of previewPianoNotes(noteIndex(), active?.selection, preview, query, 'velocity')) {
+    context.fillStyle = colors['bg-well']; context.fillRect(0, noteBottom, w, velocityLane);
+    context.strokeStyle = colors['border-strong']; context.beginPath(); context.moveTo(0, noteBottom + .5); context.lineTo(w, noteBottom + .5); context.stroke();
+    context.fillStyle = colors['fg-muted']; context.font = '10px "Segoe UI", sans-serif'; context.fillText('力度', 14, noteBottom + 20);
+    for (const source of drawNotes('velocity')) {
+      const note = pianoAgentNote(source, animatedIds?.get(source.id), agentFrame?.move ?? 1);
       const x = pianoGridX(note.tick, scroll.current.x, current.current.ppq, current.current.zoom, keyboardWidth()); if (x < keyboardWidth() || x > w) continue;
       const selected = active?.copyIds ? active.copiedSelection?.has(note.id) : p.selected.has(note.id);
-      context.strokeStyle = selected ? '#e2f5e9' : p.track.color; context.lineWidth = selected ? 3 : 2;
-      const y = h - 10 - note.velocity * (VELOCITY - 22); context.beginPath(); context.moveTo(x + 2, h - 8); context.lineTo(x + 2, y); context.stroke(); context.fillStyle = context.strokeStyle; context.fillRect(x, y - 1, 4, 3);
+      context.strokeStyle = p.track.color; context.lineWidth = selected ? 3 : 2;
+      const y = h - 10 - note.velocity * (velocityLane - 22); context.beginPath(); context.moveTo(x + 2, h - 8); context.lineTo(x + 2, y); context.stroke(); context.fillStyle = context.strokeStyle; context.fillRect(x, y - 1, 4, 3);
     }
     context.lineWidth = 1;
     if (p.playhead >= 0) {
       const x = keyboardWidth() + p.playhead * scale() - scroll.current.x;
-      if (x >= keyboardWidth() && x < w) { context.strokeStyle = '#e8e9ea'; context.beginPath(); context.moveTo(x + .5, 0); context.lineTo(x + .5, h); context.stroke(); context.fillStyle = '#e8e9ea'; context.beginPath(); context.moveTo(x - 4, 0); context.lineTo(x + 4, 0); context.lineTo(x, 7); context.fill(); }
+      if (x >= keyboardWidth() && x < w) { context.strokeStyle = colors['fg-primary']; context.beginPath(); context.moveTo(x + .5, 0); context.lineTo(x + .5, h); context.stroke(); context.fillStyle = colors['fg-primary']; context.beginPath(); context.moveTo(x - 4, 0); context.lineTo(x + 4, 0); context.lineTo(x, 7); context.fill(); }
     }
   };
   useLayoutEffect(() => {
@@ -387,12 +541,12 @@ export function PianoRoll(props: Props) {
     element.addEventListener('wheel', handleWheel, { passive: false });
     return () => element.removeEventListener('wheel', handleWheel);
   }, []);
-  useEffect(() => { drawRef.current(); });
+  useLayoutEffect(() => { drawRef.current(); });
   useLayoutEffect(() => {
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const update = () => { reducedMotion.current = media?.matches ?? true; if (reducedMotion.current) clearDeletionFeedback(); drawRef.current(); };
+    const update = () => { reducedMotion.current = media?.matches ?? true; if (reducedMotion.current) clearEditFeedback(); drawRef.current(); };
     update(); media?.addEventListener?.('change',update);
-    return () => { media?.removeEventListener?.('change',update); clearDeletionFeedback(); };
+    return () => { media?.removeEventListener?.('change',update); clearEditFeedback(); };
   }, []);
   useLayoutEffect(() => { if (drag.current && !validDrag(drag.current)) cancelDrag(false); }, [props.pattern.id, props.pattern.notes, props.region, props.track.id, props.track.locked, props.gestureOwner]);
   useLayoutEffect(() => { syncNavigation.current(); }, [props.viewKey, props.pattern.id, props.region?.id, props.track.id, props.viewRequest?.id]);
@@ -414,6 +568,7 @@ export function PianoRoll(props: Props) {
   useEffect(() => { setScroll(scroll.current.x, scroll.current.y); }, [props.pattern.length, props.region?.length, props.region?.offset]);
   useEffect(() => { const blur = () => cancelDrag(); window.addEventListener('blur', blur); return () => window.removeEventListener('blur', blur); }, []);
   useEffect(() => () => cancelAnimationFrame(animation.current), []);
+  useEffect(() => stopAgentFeedback, []);
   const contextCurrent = (menu: NoteContextMenu) => {
     const p = current.current;
     return p.pattern.id === menu.patternId && p.pattern.notes === menu.notes && p.track.id === menu.trackId && p.region === menu.region
@@ -435,7 +590,7 @@ export function PianoRoll(props: Props) {
     let ready = false;
     flushSync(() => { if (current.current.onPrepareGesture?.() === false) return; current.current.onFocus(); ready = true; });
     if (!ready) return;
-    const p = current.current, point = position(event), note = point.x >= keyboardWidth() && point.y >= RULER && point.y < size.current.height - VELOCITY ? hit(point.x, point.y) : undefined;
+    const p = current.current, point = position(event), note = point.x >= keyboardWidth() && point.y >= RULER && point.y < size.current.height - velocityHeight() ? hit(point.x, point.y) : undefined;
     const ids = note ? p.selected.has(note.id) ? new Set(p.selected) : new Set([note.id]) : new Set(p.selected);
     if (note) p.onSelect(ids);
     setContextMenu({ x: Math.max(4, Math.min(event.clientX, (window.innerWidth || 10000) - 210)), y: Math.max(4, Math.min(event.clientY, (window.innerHeight || 10000) - 145)), ids, notes: p.pattern.notes, patternId: p.pattern.id, trackId: p.track.id, region: p.region, owner: p.gestureOwner });
@@ -444,7 +599,7 @@ export function PianoRoll(props: Props) {
     const menu = contextMenu, p = current.current; if (!menu || !contextCurrent(menu)) { closeContextMenu(); return; }
     if (action === 'select-all') { p.onSelect(new Set(p.pattern.notes.map(note => note.id))); closeContextMenu(); return; }
     if (p.track.locked || !menu.ids.size) return;
-    if (action === 'delete') { if (p.onEdit('删除音符', notes => notes.filter(note => !menu.ids.has(note.id))) !== false) p.onSelect(new Set()); }
+    if (action === 'delete') { if (editWithFeedback(p, '删除音符', notes => notes.filter(note => !menu.ids.has(note.id)), { kind: 'delete', ids: menu.ids })) p.onSelect(new Set()); }
     else {
       const source = menu.notes.filter(note => menu.ids.has(note.id));
       if (!source.length) { closeContextMenu(); return; }
@@ -459,18 +614,21 @@ export function PianoRoll(props: Props) {
     const selected = current.current.pattern.notes.find(note => current.current.selected.has(note.id));
     const note = selected ? rectFor(selected) : undefined, bounds = canvas.current!.getBoundingClientRect();
     const x = note ? clamp(note.x + 4, keyboardWidth() + 4, size.current.width - 4) : keyboardWidth() + 20;
-    const y = note ? clamp(note.y + 4, RULER + 4, size.current.height - VELOCITY - 4) : RULER + 20;
+    const y = note ? clamp(note.y + 4, RULER + 4, size.current.height - velocityHeight() - 4) : RULER + 20;
     openContextMenu({ clientX: bounds.left + x, clientY: bounds.top + y, preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation() } as React.MouseEvent<HTMLCanvasElement>);
     return true;
   };
-  const seekAt = (point: { x: number; y: number }) => {
+  const seekAt = (active: Drag) => {
     const p = current.current;
-    p.onSeek(Math.max(0, p.meter.snap(p.origin + toTick(point.x), step())));
+    const tick = Math.max(0, p.meter.snap(p.origin + toTick(active.point.x), step()));
+    if (tick === active.seekTick) return;
+    active.seekTick = tick;
+    p.onSeek(tick);
   };
   const updateDrag = (active: Drag, point: { x: number; y: number }) => {
     active.point = point;
     if (Math.abs(point.x - active.origin.x) >= 2 || Math.abs(point.y - active.origin.y) >= 2) active.moved = true;
-    if (active.kind === 'seek') { seekAt(point); return; }
+    if (active.kind === 'seek') { seekAt(active); return; }
     if (active.kind === 'pan') { setScroll(active.scroll.x + active.origin.x - point.x, active.scroll.y + active.origin.y - point.y); return; }
     if (active.kind === 'erase') {
       const contentPoint = { x: point.x + scroll.current.x, y: point.y + scroll.current.y };
@@ -503,8 +661,8 @@ export function PianoRoll(props: Props) {
       if (note) current.current.onAudition(note.midi + movement.pitch, { ...note, midi: note.midi + movement.pitch });
     }
     if (active.kind === 'velocity') active.value = active.velocityMode === 'relative'
-      ? active.velocityBounds ? constrainVelocityDelta(active.velocityBounds, (active.origin.y - point.y) / (VELOCITY - 22)) : 0
-      : clamp((size.current.height - 10 - point.y) / (VELOCITY - 22), 0, 1);
+      ? active.velocityBounds ? constrainVelocityDelta(active.velocityBounds, (active.origin.y - point.y) / (velocityHeight() - 22)) : 0
+      : clamp((size.current.height - 10 - point.y) / (velocityHeight() - 22), 0, 1);
   };
   const autoScroll = () => {
     animation.current = 0;
@@ -514,7 +672,7 @@ export function PianoRoll(props: Props) {
     if (!active.moved && active.kind !== 'seek') { animation.current = requestAnimationFrame(autoScroll); return; }
     const { width, height } = size.current, point = active.point;
     const edge = (value: number, start: number, end: number) => value < start + 24 ? -Math.min(18, (start + 24 - value) * .45) : value > end - 24 ? Math.min(18, (value - end + 24) * .45) : 0;
-    const dx = edge(point.x, keyboardWidth(), width), dy = active.kind === 'seek' || active.kind.startsWith('trim-') ? 0 : edge(point.y, RULER, height - VELOCITY);
+    const dx = edge(point.x, keyboardWidth(), width), dy = active.kind === 'seek' || active.kind.startsWith('trim-') ? 0 : edge(point.y, RULER, height - velocityHeight());
     if (setScroll(scroll.current.x + dx, scroll.current.y + dy)) { updateDrag(active, point); drawRef.current(); }
     animation.current = requestAnimationFrame(autoScroll);
   };
@@ -555,7 +713,7 @@ export function PianoRoll(props: Props) {
     const common = { origin: point, point, scroll: { ...scroll.current }, pointerId: e.pointerId, notes, ids: new Set<string>(), anchorTick: 0, deltaTick: 0, deltaPitch: 0, value: 0,
       selectionBefore: new Set(p.selected), target: { patternId: p.pattern.id, trackId: p.track.id, region: p.region, owner: p.gestureOwner } };
     if (e.button === 1) { if (beginDrag({ ...common, kind: 'pan' })) canvas.current!.style.cursor = 'grabbing'; return; }
-    if (point.x < keyboardWidth()) { if (e.button === 0 && point.y > RULER && point.y < size.current.height - VELOCITY) p.onAudition(toPitch(point.y)); return; }
+    if (point.x < keyboardWidth()) { if (e.button === 0 && point.y > RULER && point.y < size.current.height - velocityHeight()) p.onAudition(toPitch(point.y)); return; }
     if (point.y < RULER) {
       if (e.button === 0) {
         const bounds = playbackBounds(), startX = keyboardWidth() + bounds.start * scale() - scroll.current.x, endX = keyboardWidth() + bounds.end * scale() - scroll.current.x;
@@ -563,19 +721,22 @@ export function PianoRoll(props: Props) {
         if (p.region && !p.track.locked && (trimStart || trimEnd)) {
           const edge = trimStart && (!trimEnd || point.x < (startX + endX) / 2) ? 'start' : 'end';
           beginDrag({ ...common, kind: edge === 'start' ? 'trim-start' : 'trim-end', region: { ...p.region }, anchorTick: edge === 'start' ? p.region.start : p.region.start + p.region.length });
-        } else if (beginDrag({ ...common, kind: 'seek' })) seekAt(point);
+        } else {
+          const seek: Drag = { ...common, kind: 'seek' };
+          if (beginDrag(seek)) seekAt(seek);
+        }
       }
       return;
     }
     if (p.track.locked) return;
     const existing = hit(point.x, point.y);
-    if (point.y >= size.current.height - VELOCITY) {
+    if (point.y >= size.current.height - velocityHeight()) {
       if (e.button !== 0) return;
       const window = queryFor(point.x - 8, point.y, point.x + 8, point.y);
       const nearby = noteIndex().starts(window.start, window.end).filter(n => Math.abs(rectFor(n).x - point.x) < 8).sort((a, b) => Number(p.selected.has(b.id)) - Number(p.selected.has(a.id)))[0];
       if (!nearby) return;
       const ids = p.selected.has(nearby.id) ? new Set(p.selected) : new Set([nearby.id]); p.onSelect(ids);
-      beginDrag({ ...common, kind: 'velocity', ids, value: clamp((size.current.height - 10 - point.y) / (VELOCITY - 22), 0, 1) });
+      beginDrag({ ...common, kind: 'velocity', ids, value: clamp((size.current.height - 10 - point.y) / (velocityHeight() - 22), 0, 1) });
     } else if (e.button === 2) {
       beginDrag({ ...common, kind: 'erase', ids: new Set(existing ? [existing.id] : []) });
     } else if (e.ctrlKey || e.metaKey || e.shiftKey || p.tool === 'select' && !existing) {
@@ -601,7 +762,7 @@ export function PianoRoll(props: Props) {
   const pointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const active = drag.current, point = position(e);
     if (!active) {
-      const note = point.y >= RULER && point.y < size.current.height - VELOCITY ? hit(point.x, point.y) : undefined;
+      const note = point.y >= RULER && point.y < size.current.height - velocityHeight() ? hit(point.x, point.y) : undefined;
       const rect = note && rectFor(note);
       e.currentTarget.style.cursor = point.x < keyboardWidth() ? 'pointer' : point.y < RULER ? 'ew-resize' : rect ? e.altKey && current.current.preset === 'logic' ? 'copy' : point.x >= rect.x + rect.width - noteResizeHandleWidth(rect.width) ? 'ew-resize' : 'move' : 'crosshair';
       return;
@@ -624,8 +785,8 @@ export function PianoRoll(props: Props) {
     // Capture release can synchronously deliver history/document changes.
     if (!validDrag(active)) { drawRef.current(); return; }
     const p = current.current;
-    const edit = (label: string, change: (notes: Note[]) => Note[]) => {
-      const accepted = p.onEdit(label, change) !== false;
+    const edit = (label: string, change: (notes: Note[]) => Note[], action?: LocalEditAction) => {
+      const accepted = editWithFeedback(p, label, change, action);
       if (!accepted && active.kind === 'erase') { deletion.current.remove(erasePreviewed.current); erasePreviewed.current.clear(); }
       if (!accepted && validDrag(active)) current.current.onSelect(new Set(active.selectionBefore));
       return accepted;
@@ -636,8 +797,8 @@ export function PianoRoll(props: Props) {
       const x1 = Math.min(origin.x, active.point.x), x2 = Math.max(origin.x, active.point.x), y1 = Math.min(origin.y, active.point.y), y2 = Math.max(origin.y, active.point.y);
       for (const n of noteIndex().query(queryFor(x1, y1, x2, y2))) { const r = rectFor(n); if (r.x <= x2 && r.x + r.width >= x1 && r.y <= y2 && r.y + r.height >= y1) active.ids.add(n.id); }
       p.onSelect(active.ids);
-    } else if (active.kind === 'draw' && added) edit('绘制音符', notes => [...notes, added]);
-    else if (active.kind === 'erase' && active.ids.size) { if (edit('擦除音符', notes => notes.filter(n => !active.ids.has(n.id)))) p.onSelect(new Set([...p.selected].filter(id => !active.ids.has(id)))); }
+    } else if (active.kind === 'draw' && added) edit('绘制音符', notes => [...notes, added], { kind: 'draw', id: added.id });
+    else if (active.kind === 'erase' && active.ids.size) { if (edit('擦除音符', notes => notes.filter(n => !active.ids.has(n.id)), { kind: 'delete', ids: active.ids })) p.onSelect(new Set([...p.selected].filter(id => !active.ids.has(id)))); }
     else if (active.kind === 'velocity' && (active.velocityMode !== 'relative' || active.value !== 0)) edit('调整力度', notes => changeNoteVelocities(notes, active.ids, active.value, active.velocityMode));
     else if ((active.kind === 'move' || active.kind === 'resize') && (active.deltaTick || active.kind === 'move' && active.deltaPitch)) {
       const kind = active.kind;
@@ -648,12 +809,15 @@ export function PianoRoll(props: Props) {
     }
     drawRef.current();
   };
-  return <div className="piano-surface" data-testid="piano-roll" data-keyboard-width={pianoRowHeaderWidth(!!props.drumRows)} data-range-guide={props.drumRows ? 'mapped-output' : 'instrument-root'} data-row-mode={props.drumRows ? 'drums' : 'piano'} onFocus={props.onFocus}><div className="piano-viewport" ref={container}><canvas id={canvasId} ref={canvas} data-keyboard-width={pianoRowHeaderWidth(!!props.drumRows)} data-range-min={noteBlockMidiRange((props.instruments ?? INSTRUMENTS).find(instrument=>instrument.id===props.track.instrumentId)?.rootMidi).min} data-range-max={noteBlockMidiRange((props.instruments ?? INSTRUMENTS).find(instrument=>instrument.id===props.track.instrumentId)?.rootMidi).max} data-zoom={props.zoom} data-row-height={rowHeight.current} data-scroll-x={scroll.current.x} data-scroll-y={scroll.current.y} tabIndex={0} title={props.drumRows ? '背景按映射后的实际子音符判断：范围外更暗；部分超出时半暗。触发编号不作为实际音高。' : '背景按当前轨道／绘制乐器的采样基准判断原版调音范围；范围外更暗，仍可自由编辑。'} aria-label={`${props.drumRows ? '鼓组触发卷帘，GM 编号从高到低。' : '钢琴卷帘。'}${props.preset === 'fl' ? '按下放置新音符后拖动可移动位置和音高；' : ''}拖动音符右边缘调整时值；按住标尺拖动定位；标尺下范围带的左右手柄裁剪当前副本；中键拖动平移；${props.preset === 'logic' ? '右键打开音符菜单；Alt / Option 拖动复制音符' : '右键擦除'}；Ctrl / Cmd 从音符、右边缘或空白处框选并替换选择，Shift 框选或与 Ctrl / Cmd 同按时追加选择；Esc 取消当前拖动；Ctrl / Cmd 加滚轮横向缩放，配合 Shift 纵向缩放；力度区多选拖动保留差值，检查器可统一设置力度。绿色框为当前副本播放范围，虚线为源片段结束。`} onContextMenu={openContextMenu} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onKeyDown={e => { if (keyboardContextMenu(e)) return; if (e.key === 'Escape' && drag.current) { e.preventDefault(); e.stopPropagation(); cancelDrag(); } }} onBlur={() => cancelDrag()} onPointerCancel={e => { if (drag.current?.pointerId === e.pointerId) cancelDrag(); }} onLostPointerCapture={e => { if (drag.current?.pointerId === e.pointerId) cancelDrag(); }} /></div>{contextMenu && <div ref={menuElement} data-glass-surface="menu" role="menu" aria-label="音符编辑菜单" tabIndex={-1} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, zIndex: 1000, width: 204, padding: 5, display: 'grid', gap: 3, border: '1px solid #66736c', borderRadius: 5, background: '#303633', boxShadow: '0 8px 28px #0009' }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setContextMenu(null); }} onKeyDown={event => {
+  return <div className="piano-surface" data-testid="piano-roll" data-game-tick-inspection={!!gameInspection} data-keyboard-width={pianoRowHeaderWidth(!!props.drumRows)} data-range-guide={props.drumRows ? 'mapped-output' : 'instrument-root'} data-row-mode={props.drumRows ? 'drums' : 'piano'} onFocus={props.onFocus}>
+    {gameInspection && <PianoGameTickRuler inspection={gameInspection} tempo={props.tempo} width={viewport.width} keyboardWidth={keyboardWidth()}
+      scrollX={viewport.x} scale={scale()} onLocate={locateGamePoint} onClose={props.onCloseAgentGame && (() => { props.onCloseAgentGame?.(); canvas.current?.focus({ preventScroll: true }); })} />}
+    <div className="piano-viewport" ref={container}><canvas id={canvasId} ref={canvas} data-keyboard-width={pianoRowHeaderWidth(!!props.drumRows)} data-range-min={noteBlockMidiRange((props.instruments ?? INSTRUMENTS).find(instrument=>instrument.id===props.track.instrumentId)?.rootMidi).min} data-range-max={noteBlockMidiRange((props.instruments ?? INSTRUMENTS).find(instrument=>instrument.id===props.track.instrumentId)?.rootMidi).max} data-zoom={props.zoom} data-row-height={rowHeight.current} data-scroll-x={scroll.current.x} data-scroll-y={scroll.current.y} tabIndex={0} title={props.drumRows ? '背景按映射后的实际子音符判断：范围外更暗；部分超出时半暗。触发编号不作为实际音高。' : '背景按当前轨道／绘制乐器的采样基准判断原版调音范围；范围外更暗，仍可自由编辑。'} aria-label={`${props.drumRows ? '鼓组触发卷帘，GM 编号从高到低。' : '钢琴卷帘。'}${props.preset === 'fl' ? '按下放置新音符后拖动可移动位置和音高；' : ''}拖动音符右边缘调整时值；按住标尺拖动定位；标尺下范围带的左右手柄裁剪当前副本；中键拖动平移；${props.preset === 'logic' ? '右键打开音符菜单；Alt / Option 拖动复制音符' : '右键擦除'}；Ctrl / Cmd 从音符、右边缘或空白处框选并替换选择，Shift 框选或与 Ctrl / Cmd 同按时追加选择；Esc 取消当前拖动；Ctrl / Cmd 加滚轮横向缩放，配合 Shift 纵向缩放；力度区多选拖动保留差值，检查器可统一设置力度。细框为当前副本播放范围，虚线为源片段结束。`} onContextMenu={openContextMenu} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onKeyDown={e => { if (keyboardContextMenu(e)) return; if (e.key === 'Escape' && drag.current) { e.preventDefault(); e.stopPropagation(); cancelDrag(); } }} onBlur={() => cancelDrag()} onPointerCancel={e => { if (drag.current?.pointerId === e.pointerId) cancelDrag(); }} onLostPointerCapture={e => { if (drag.current?.pointerId === e.pointerId) cancelDrag(); }} /></div>{contextMenu && <div ref={menuElement} data-glass-surface="menu" role="menu" aria-label="音符编辑菜单" tabIndex={-1} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, zIndex: 1000, width: 204, padding: 4, display: 'grid', gap: 0, border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-card)', background: 'var(--glass-float)', boxShadow: '0 8px 28px var(--bg-canvas)' }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setContextMenu(null); }} onKeyDown={event => {
       event.stopPropagation();
       if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); closeContextMenu(); return; }
       if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
         event.preventDefault(); const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')], index = buttons.indexOf(document.activeElement as HTMLButtonElement);
         buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length]?.focus();
       }
-    }}><button role="menuitem" disabled={props.track.locked || !contextMenu.ids.size} onClick={() => contextEdit('duplicate')}>独立复制所选音符</button><button role="menuitem" disabled={props.track.locked || !contextMenu.ids.size} onClick={() => contextEdit('delete')}>删除所选音符</button><button role="menuitem" disabled={!props.pattern.notes.length} onClick={() => contextEdit('select-all')}>全选音符</button><small style={{ padding: '3px 5px', color: '#b9c8bf' }}>Alt / Option 拖动复制 · Esc 关闭</small></div>}{props.drumRows && <><button type="button" data-testid="locate-mapped-drums" disabled={!props.drumRows.some(row=>row.mapped)} style={{position:'absolute',top:3,left:4,width:pianoRowHeaderWidth(true)-8,height:21,padding:'1px 4px',fontSize:10,zIndex:1}} onClick={()=>{const notes=current.current.drumRows!.filter(row=>row.mapped).map(row=>newNote(0,row.midi)); if(!notes.length)return;cancelDrag();const plan=planPianoView({notes,ppq:props.ppq,width:viewportWidth(),height:viewportHeight(),zoom:props.zoom,mode:'locate'});rowHeight.current=plan.rowHeight;setScroll(scroll.current.x,plan.y);props.onRowHeight?.(plan.rowHeight);publishViewport();drawRef.current();}}>定位已映射 · {props.drumRows.filter(row=>row.mapped).length}</button><div role="list" aria-label="GM 触发行（MIDI 从高到低）" className="drum-row-headers" style={{position:'absolute',left:0,top:RULER,width:pianoRowHeaderWidth(true),height:Math.max(0,viewport.height-RULER-VELOCITY),overflow:'hidden'}} onWheel={event=>{event.stopPropagation();setScroll(scroll.current.x,scroll.current.y+event.deltaY);}}>{visibleDrumRows(props.drumRows,viewport.y,viewport.rowHeight,Math.max(0,viewport.height-RULER-VELOCITY)).map(row=><div key={row.midi} role="listitem" data-testid="drum-row-header" className="drum-row-header" data-midi={row.midi} data-mapped={row.mapped} data-range={row.range ?? 'unmapped'} data-condensed={viewport.rowHeight<12} title={`${row.mappingName ?? (row.mapped ? '未命名映射' : '未映射')} · ${row.label} · ${noteName(row.midi)} / MIDI ${row.midi} · ${row.range === 'in' ? '全部实际子音符在原版音域内' : row.range === 'mixed' ? '部分实际子音符超出原版音域' : row.range === 'out' ? '全部实际子音符超出原版音域' : '未映射：没有实际输出'}`} style={{position:'absolute',left:0,top:(127-row.midi)*viewport.rowHeight-viewport.y,height:viewport.rowHeight,width:pianoRowHeaderWidth(true),fontSize:viewport.rowHeight>=12?11:0}} onPointerDown={event=>{if(event.button===0){event.preventDefault();props.onFocus();props.onAudition(row.midi);}}}><span className="drum-row-name">{row.mappingName ?? (row.mapped ? '未命名映射' : '未映射')}</span><span className="drum-row-key">{noteName(row.midi)} · {row.midi}</span><span className="sr-only">{row.label} · {row.mapped ? '已映射' : '未映射'}</span></div>)}</div></>}<EditorScrollbar orientation="vertical" label="钢琴卷帘垂直滚动" controls={canvasId} value={viewport.y} viewportSize={Math.max(1, viewport.height - RULER - VELOCITY)} contentSize={rowHeight.current * 128} onChange={value => setScroll(scroll.current.x, value)} /><EditorScrollbar orientation="horizontal" label="钢琴卷帘水平滚动" controls={canvasId} value={viewport.x} viewportSize={Math.max(1, viewport.width - keyboardWidth())} contentSize={contentWidth()} onChange={value => setScroll(value, scroll.current.y)} /><span className="piano-scroll-corner" aria-hidden="true" /></div>;
+    }}><button role="menuitem" disabled={props.track.locked || !contextMenu.ids.size} onClick={() => contextEdit('duplicate')}>独立复制所选音符</button><button role="menuitem" disabled={props.track.locked || !contextMenu.ids.size} onClick={() => contextEdit('delete')}>删除所选音符</button><button role="menuitem" disabled={!props.pattern.notes.length} onClick={() => contextEdit('select-all')}>全选音符</button><small style={{ padding: '3px 5px', color: 'var(--fg-secondary)' }}>Alt / Option 拖动复制 · Esc 关闭</small></div>}{props.drumRows && <><button type="button" data-testid="locate-mapped-drums" disabled={!props.drumRows.some(row=>row.mapped)} style={{position:'absolute',top:3,left:4,width:pianoRowHeaderWidth(true)-8,height:21,padding:'1px 4px',fontSize:10,zIndex:1}} onClick={()=>{const notes=current.current.drumRows!.filter(row=>row.mapped).map(row=>newNote(0,row.midi)); if(!notes.length)return;cancelDrag();const plan=planPianoView({notes,ppq:props.ppq,width:viewportWidth(),height:viewportHeight(),zoom:props.zoom,mode:'locate'});rowHeight.current=plan.rowHeight;setScroll(scroll.current.x,plan.y);props.onRowHeight?.(plan.rowHeight);publishViewport();drawRef.current();}}>定位已映射 · {props.drumRows.filter(row=>row.mapped).length}</button><div role="list" aria-label="GM 触发行（MIDI 从高到低）" className="drum-row-headers" style={{position:'absolute',left:0,top:RULER,width:pianoRowHeaderWidth(true),height:Math.max(0,viewport.height-RULER-velocityHeight()),overflow:'hidden'}} onWheel={event=>{event.stopPropagation();setScroll(scroll.current.x,scroll.current.y+event.deltaY);}}>{visibleDrumRows(props.drumRows,viewport.y,viewport.rowHeight,Math.max(0,viewport.height-RULER-velocityHeight())).map(row=><div key={row.midi} role="listitem" data-testid="drum-row-header" className="drum-row-header" data-midi={row.midi} data-mapped={row.mapped} data-range={row.range ?? 'unmapped'} data-condensed={viewport.rowHeight<12} title={`${row.mappingName ?? (row.mapped ? '未命名映射' : '未映射')} · ${row.label} · ${noteName(row.midi)} / MIDI ${row.midi} · ${row.range === 'in' ? '全部实际子音符在原版音域内' : row.range === 'mixed' ? '部分实际子音符超出原版音域' : row.range === 'out' ? '全部实际子音符超出原版音域' : '未映射：没有实际输出'}`} style={{position:'absolute',left:0,top:(127-row.midi)*viewport.rowHeight-viewport.y,height:viewport.rowHeight,width:pianoRowHeaderWidth(true),fontSize:viewport.rowHeight>=12?11:0}} onPointerDown={event=>{if(event.button===0){event.preventDefault();props.onFocus();props.onAudition(row.midi);}}}><span className="drum-row-name">{row.mappingName ?? (row.mapped ? '未命名映射' : '未映射')}</span><span className="drum-row-key">{noteName(row.midi)} · {row.midi}</span><span className="sr-only">{row.label} · {row.mapped ? '已映射' : '未映射'}</span></div>)}</div></>}<EditorScrollbar orientation="vertical" label="钢琴卷帘垂直滚动" controls={canvasId} value={viewport.y} viewportSize={Math.max(1, viewport.height - RULER - velocityHeight())} contentSize={rowHeight.current * 128} onChange={value => setScroll(scroll.current.x, value)} /><EditorScrollbar orientation="horizontal" label="钢琴卷帘水平滚动" controls={canvasId} value={viewport.x} viewportSize={Math.max(1, viewport.width - keyboardWidth())} contentSize={contentWidth()} onChange={value => setScroll(value, scroll.current.y)} /><span className="piano-scroll-corner" aria-hidden="true" /></div>;
 }

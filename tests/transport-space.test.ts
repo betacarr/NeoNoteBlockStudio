@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
-import { describe, expect, it, vi } from 'vitest';
-import { commandForShortcut, inspectShortcuts, isTransportSpace, shortcutForEvent } from '../src/core/shortcuts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { commandForShortcut, inspectShortcuts, isShortcutInput, isTransportSpace, shortcutForEvent } from '../src/core/shortcuts';
 
 // Actual App effect registration, callbacks and play-table expression. Listener
 // phases and control targets are inert boundaries, not browser or keyboard input.
@@ -12,7 +12,7 @@ if (start < 0 || end < 0 || tableStart < 0 || tableEnd < 0) throw new Error('Act
 const code = transformSync(source.slice(start, end), { loader: 'ts', target: 'es2022' }).code;
 const playCode = transformSync(`const bound = {${source.slice(tableStart, tableEnd)}};`, { loader: 'ts', target: 'es2022' }).code;
 
-function fixture(options: { modal?: string; shortcuts?: Record<string, string>; keyboardEnabled?: boolean; platform?: string } = {}) {
+function fixture(options: { modal?: string; shortcuts?: Record<string, string>; keyboardEnabled?: boolean; platform?: string; inputCheck?: typeof isShortcutInput } = {}) {
   type Listener = { name: string; callback: (event: any) => void; capture: boolean };
   const listeners: Listener[] = [];
   const window = {
@@ -22,11 +22,12 @@ function fixture(options: { modal?: string; shortcuts?: Record<string, string>; 
   const togglePlay = vi.fn(), play = Function('togglePlay', `${playCode}\nreturn bound.play;`)(togglePlay);
   const duplicate = vi.fn(), quantize = vi.fn(), commands = { current: { play, duplicate, quantize } as Record<string, () => void> };
   const midiDown = { current: vi.fn() }, midiUp = { current: vi.fn() }, setModal = vi.fn();
-  const isShortcutInput = vi.fn((target: any) => !!target?.editable);
+  const inputCheck = vi.fn(options.inputCheck ?? ((target: any) => !!target?.editable));
+  const keyboardActions = { current: { resolveProjectReplacement: vi.fn(), cancelFlpImport: vi.fn(), deleteCurrentTrack: vi.fn() } };
   let cleanup = () => {};
   const platform = options.platform ?? 'win32';
-  const scope = { useEffect: (effect: () => () => void) => { cleanup = effect(); }, window, isTransportSpace, isShortcutInput, shortcutForEvent, commandForShortcut,
-    shortcutPlatform: platform, modal: options.modal ?? null, setModal, keyboardEnabled: !!options.keyboardEnabled, recording: false, midiDown, midiUp, commands,
+  const scope = { useEffect: (effect: () => () => void) => { cleanup = effect(); }, window, isTransportSpace, isShortcutInput: inputCheck, shortcutForEvent, commandForShortcut, keyboardActions,
+    shortcutPlatform: platform, showHub: false, modal: options.modal ?? null, setModal, keyboardEnabled: !!options.keyboardEnabled, recording: false, midiDown, midiUp, commands,
     bindings: inspectShortcuts('fl', options.shortcuts ?? {}, platform).effective };
   Function(...Object.keys(scope), code)(...Object.values(scope));
   const target = (kind: string) => ({ kind, editable: ['number', 'text', 'textarea', 'select', 'checkbox', 'range', 'contenteditable'].includes(kind), closest: vi.fn(() => ['button', 'link', 'menuitem', 'slider', 'scrollbar'].includes(kind) ? {} : null) });
@@ -41,8 +42,10 @@ function fixture(options: { modal?: string; shortcuts?: Record<string, string>; 
     }
     return event;
   };
-  return { window, listeners, commands, togglePlay, duplicate, quantize, midiDown, midiUp, isShortcutInput, setModal, target, fire, cleanup: () => cleanup() };
+  return { window, listeners, commands, togglePlay, duplicate, quantize, midiDown, midiUp, inputCheck, setModal, target, fire, cleanup: () => cleanup() };
 }
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe('App global Space transport listeners (source-derived unit integration)', () => {
   it('lets the audio workspace handle Space without starting main-project audio', () => {
@@ -54,15 +57,45 @@ describe('App global Space transport listeners (source-derived unit integration)
     }
     expect(test.togglePlay).not.toHaveBeenCalled(); test.cleanup();
   });
-  it.each(['button', 'checkbox', 'range', 'select', 'number', 'text', 'textarea', 'contenteditable', 'link', 'menuitem', 'slider', 'scrollbar', 'modal'])('captures Space before the focused %s can consume it, including keyup', kind => {
-    const test = fixture({ modal: kind === 'modal' ? 'settings' : undefined }), target = test.target(kind);
+  it.each(['button', 'link', 'menuitem', 'slider', 'scrollbar'])('captures Space on the main workspace with a focused %s, including keyup', kind => {
+    const test = fixture(), target = test.target(kind);
     for (const shiftKey of [false, true]) {
       const down = test.fire('keydown', { target, shiftKey }), up = test.fire('keyup', { target, shiftKey });
       for (const event of [down, up]) { expect(event.defaultPrevented).toBe(true); expect(event.preventDefault).toHaveBeenCalledOnce(); expect(event.stopPropagation).toHaveBeenCalledOnce(); }
     }
-    expect(test.togglePlay).toHaveBeenCalledTimes(2); expect(test.isShortcutInput).not.toHaveBeenCalled(); expect(target.closest).not.toHaveBeenCalled();
+    expect(test.togglePlay).toHaveBeenCalledTimes(2); expect(target.closest).not.toHaveBeenCalled();
     expect(test.duplicate).not.toHaveBeenCalled(); expect(test.midiDown.current).not.toHaveBeenCalled(); expect(test.midiUp.current).not.toHaveBeenCalled();
     expect(test.setModal).not.toHaveBeenCalled(); test.cleanup();
+  });
+
+  it.each(['checkbox', 'range', 'select', 'number', 'text', 'textarea', 'contenteditable'])('leaves Space available to a focused %s', kind => {
+    const test = fixture();
+    for (const name of ['keydown', 'keyup'] as const) {
+      const event = test.fire(name, { target: test.target(kind) });
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(event.stopPropagation).not.toHaveBeenCalled();
+    }
+    expect(test.togglePlay).not.toHaveBeenCalled(); test.cleanup();
+  });
+
+  it('allows a space between words in the command palette search without toggling playback', () => {
+    class SearchInput {
+      value = 'save';
+      closest(selector: string) { return selector.includes('input') ? this : null; }
+    }
+    vi.stubGlobal('Element', SearchInput);
+    const test = fixture({ modal: 'commands', inputCheck: isShortcutInput });
+    const target = new SearchInput();
+    const down = test.fire('keydown', { target });
+    if (!down.defaultPrevented) target.value += down.key;
+    target.value += 'as';
+    const up = test.fire('keyup', { target });
+    expect(target.value).toBe('save as');
+    for (const event of [down, up]) {
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(event.stopPropagation).not.toHaveBeenCalled();
+    }
+    expect(test.togglePlay).not.toHaveBeenCalled(); test.cleanup();
   });
 
   it.each([{ key: ' ', code: '' }, { key: 'Spacebar', code: '' }, { key: 'Space', code: '' }, { key: 'Unidentified', code: 'Space' }])('supports bare Space event identity %j', identity => {

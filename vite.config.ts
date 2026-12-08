@@ -1,10 +1,27 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import { relative } from 'node:path';
+import { normalizePath } from 'vite';
+
+const publicDir = '.local/minecraft-preview-assets';
 
 export default defineConfig({
   base: './',
-  publicDir: '.local/minecraft-preview-assets',
+  publicDir,
   plugins: [react()],
-  server: { host: '127.0.0.1', port: 5173, strictPort: false },
+  // Only the renderer is an entry. Generated reports may contain unrelated HTML.
+  optimizeDeps: { entries: ['index.html'] },
+  server: {
+    host: '127.0.0.1', port: 5173, strictPort: false,
+    watch: {
+      // On Windows, walking past test profiles and packaged apps installs a
+      // watcher per file. Keep the public sample directory and source HMR live.
+      ignored(file: string) {
+        const name = normalizePath(relative(import.meta.dirname, file));
+        if (name.startsWith('.local/')) return name !== publicDir && !name.startsWith(`${publicDir}/`);
+        return /^(?:\.research|release|dist-electron|coverage|logs|docs\/evidence)(?:\/|$)/.test(name);
+      },
+    },
+  },
   test: { include: ['tests/**/*.test.ts'], environment: 'node' },
 });

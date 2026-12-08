@@ -25,6 +25,16 @@ function audit(root: string, ref?: string) {
 }
 afterEach(() => { for (const root of folders.splice(0)) rmSync(root, { recursive: true, force: true }); });
 describe('publication gate inspects the data that Git will publish', () => {
+  it('allows Agent tool sources but rejects nested bundles even if force-added', () => {
+    const root = fixture();
+    write(root, 'tools/neonbs-cli/index.ts', 'export {};');
+    git(root, 'add', '.');
+    expect(audit(root).status).toBe(0);
+    const bundle = 'tools/neonbs-cli/dist/index.mjs';
+    write(root, bundle, 'export {};');
+    git(root, 'add', '-f', bundle);
+    expect(audit(root).output).toContain(bundle + ': excluded-publication-file');
+  });
   it('accepts a clean index before the first commit, then a noreply commit', () => {
     const root = fixture(); expect(audit(root).status).toBe(0);
     git(root, 'commit', '-m', 'Clean'); expect(audit(root, git(root, 'rev-parse', 'HEAD')).status).toBe(0);

@@ -49,7 +49,7 @@ export function appendAudioResult(project: Project, result: AudioAssistResult, s
   for (const stem of stems.filter(s=>!source||!selectedRoles||selectedRoles.includes(s.role))) {
     const trackId = target?.id ?? crypto.randomUUID(), name = source ? stem.name : result.workspace.name;
     if(!target)added.push({id:trackId,kind:'audio',name,color:source?'#72b7bd':'#94bea7',instrumentId:project.instruments[0].id,volume:1,pan:0,muted:false,solo:false,locked:false,...(groupId?{parentTrackId:groupId}:{})});
-    const clip:AudioClip = {id:crypto.randomUUID(),trackId,assetId:stem.assetId,name,start:source?.start ?? start,offsetSeconds:0,durationSeconds:result.workspace.duration,
+    const clip:AudioClip = {id:crypto.randomUUID(),trackId,assetId:stem.assetId,name,start:source?.start ?? Math.round(start),offsetSeconds:0,durationSeconds:result.workspace.duration,
       ...(source ? {separation:{role:stem.role,sourceClipId:source.id,model:result.workspace.model.id+'/'+result.workspace.model.version}} : {})};
     (project.audioClips ??= []).push(clip); clips.push(clip);
   }

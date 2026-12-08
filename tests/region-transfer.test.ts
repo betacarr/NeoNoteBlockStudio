@@ -34,7 +34,7 @@ describe('single region transfer and MIDI route ownership', () => {
   it('moves one region with all ranges, notes, messages, resources and other regions intact', () => {
     const test = fixture(false, false), before = structuredClone(test.project);
     const result = moveRegion(test.project, test.region.id, test.target.id, 1234.5);
-    const expected = structuredClone(before); Object.assign(expected.regions[0], { start: 1234.5, trackId: test.target.id });
+    const expected = structuredClone(before); Object.assign(expected.regions[0], { start: 1235, trackId: test.target.id });
     expect(result).toBe(test.region); expect(test.project).toEqual(expected);
     expect(test.project.patterns[0]).toBe(test.pattern); expect(validateProject(test.project)).toBe(test.project);
   });
@@ -127,7 +127,7 @@ describe('single region transfer and MIDI route ownership', () => {
     test.target.volume = 2; test.target.pan = .4;
     moveRegion(test.project, test.region.id, test.target.id, 100.25);
     const notes = flattenNotes(test.project);
-    expect(notes.map(note => [note.midi, note.effectiveInstrument, note.absoluteTick, note.gain])).toEqual([[63, 'harp', 130.25, 1.46], [70, 'bass', 550.25, .84]]);
+    expect(notes.map(note => [note.midi, note.effectiveInstrument, note.absoluteTick, note.gain])).toEqual([[63, 'harp', 130, 1.46], [70, 'bass', 550, .84]]);
     expect(notes[0].effectivePan).toBeCloseTo(.15, 12); expect(notes[1].effectivePan).toBe(.4);
     expect(test.pattern).toEqual(before); expect(test.project.patterns[0]).toBe(test.pattern);
   });

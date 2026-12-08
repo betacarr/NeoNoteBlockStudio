@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -83,7 +84,7 @@ function fixture(setup: (project: Project) => void = () => {}) {
       playbackMode: 'realtime', finishHeld, stop, portable: false, library: undefined, flattenNotes, bytesToBase64,
       finishNumberDraft: () => true, previewRecordingProject, recordingProjectsEqual, keysHeld: { current: new Map() }, engine: { position: () => undefined }, editorDocumentKey: 4, saveNbsx,
       filePath: undefined, setFilePath: vi.fn(), setRecovery: vi.fn(), window: { desktop: { saveFile, clearRecovery } }, localStorage: { removeItem: vi.fn() }, download: vi.fn() };
-    return Function(...Object.keys(scope), code + '\nreturn {commit,editNotes,updateNotes,commitNoteNumber,moveNoteSelection,nudgeNoteSelection,quantizeNoteSelection,undo,redo,save};')(...Object.values(scope)) as API;
+    return appCallback(scope, code + '\nreturn {commit,editNotes,updateNotes,commitNoteNumber,moveNoteSelection,nudgeNoteSelection,quantizeNoteSelection,undo,redo,save};') as API;
   }
   const first = render();
   return { initial, before, projectRef, numberEditOwner, generationBefore, history, future, futureBefore, savedSnapshot, state, selectedRegionsRef, selection, selectionBefore, setMessage, setProject, setDirty, setRevision, first, render, files,

@@ -5,6 +5,7 @@ import { createMeterMap } from '../core/meter';
 import { inNoteBlockRange, noteName } from '../core/instruments';
 import { gmPercussionName } from '../core/gm-percussion';
 import { PianoRoll, type Tool } from './PianoRoll';
+import type { PianoEditFeedback } from './piano-edit-feedback';
 import { CommitNumberInput, flushActiveNumberInput } from './CommitNumberInput';
 import { CommitTextInput, flushActiveTextInput } from './CommitTextInput';
 import './drum-presets.css';
@@ -12,20 +13,28 @@ import './drum-presets.css';
 export interface DrumPresetDialogProps {
   project: Project;
   trackId: string;
-  onApply: (presets: DrumPreset[], presetId: string | undefined) => void;
+  revision: number;
+  onApply: (presets: DrumPreset[], presetId: string | undefined, baseRevision: number) => void;
   onClose: () => void;
   onAudition: (project: Project) => void | Promise<void>;
   onStop: () => void;
 }
 interface Draft { presets: DrumPreset[]; presetId?: string }
 const clone = <T,>(value: T): T => structuredClone(value);
+function mappingNotes(hits: readonly DrumHit[], filter: string, ppq: number): Note[] {
+  return hits.filter(note => filter === 'all' || note.instrumentId === filter).map(note => ({
+    ...newNote(note.offsetBeats * ppq, note.midi, note.durationBeats * ppq),
+    id: note.id, instrumentId: note.instrumentId, velocity: note.velocity,
+  }));
+}
 function presetError(presets: DrumPreset[]): string {
   return presets.some(preset => !preset.name.trim() || new Set(preset.mappings.map(mapping => mapping.trigger)).size !== preset.mappings.length || preset.mappings.some(mapping => !mapping.notes.length)) ? '每个预设需有名称，每个触发键需至少一个子音符，触发键不能重复。' : '';
 }
 
 /** Local transaction: only Apply changes the parent document and its history. */
-export function DrumPresetDialog({ project, trackId, onApply, onClose, onAudition, onStop }: DrumPresetDialogProps) {
-  const sourceTrack = project.tracks.find(track => track.id === trackId)!;
+export function DrumPresetDialog({ project, trackId, revision, onApply, onClose, onAudition, onStop }: DrumPresetDialogProps) {
+  const [sourceTrack] = useState(() => project.tracks.find(track => track.id === trackId)!);
+  const baseRevision = useRef(revision);
   const [draft, setDraft] = useState<Draft>(() => ({ presets: clone(project.drumPresets ?? []), presetId: sourceTrack.drumPresetId }));
   const current = useRef(draft); current.current = draft;
   const [past, setPast] = useState<Draft[]>([]), [future, setFuture] = useState<Draft[]>([]);
@@ -35,6 +44,7 @@ export function DrumPresetDialog({ project, trackId, onApply, onClose, onAuditio
   const [drawingInstrument, setDrawingInstrument] = useState(project.instruments.some(i => i.id === 'basedrum') ? 'basedrum' : sourceTrack.instrumentId);
   const [filter, setFilter] = useState('all'), [message, setMessage] = useState('');
   const [viewRequest, setViewRequest] = useState({ id: 0, mode: 'all' as const });
+  const deletionFeedback = useRef<{ hits: DrumHit[]; feedback: PianoEditFeedback & { notes: Note[] } } | null>(null);
   const dialog = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const before = document.activeElement as HTMLElement | null; dialog.current?.focus();
@@ -104,9 +114,24 @@ export function DrumPresetDialog({ project, trackId, onApply, onClose, onAuditio
     preview.patterns = [pattern]; preview.regions = [{ id: uid(), trackId: track.id, patternId: pattern.id, start: 0, offset: 0, length: pattern.length, loop: false }];
     try { await onAudition(preview); } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
   }
-  const rollNotes: Note[] = useMemo(() => hits.filter(note => filter === 'all' || note.instrumentId === filter).map(note => ({ ...newNote(note.offsetBeats * project.ppq,note.midi,note.durationBeats * project.ppq), id: note.id, instrumentId: note.instrumentId, velocity: note.velocity })), [hits, filter, project.ppq]);
+  const rollViewKey = `${preset?.id}/${mapping?.id}/${filter}`;
+  const rollNotes = useMemo(() => {
+    const receipt = deletionFeedback.current;
+    return receipt?.hits === hits && receipt.feedback.viewKey === rollViewKey ? receipt.feedback.notes : mappingNotes(hits, filter, project.ppq);
+  }, [hits, filter, project.ppq, rollViewKey]);
+  function deleteSelectedHits() {
+    if (!hits.some(note => selected.has(note.id))) return;
+    editMapping(value => {
+      value.notes = value.notes.filter(note => !selected.has(note.id));
+      deletionFeedback.current = {
+        hits: value.notes,
+        feedback: { notes: mappingNotes(value.notes, filter, project.ppq), viewKey: rollViewKey, action: { kind: 'delete', ids: selected } },
+      };
+    });
+    setSelected(new Set());
+  }
   const rollPattern: Pattern = { id: mapping?.id ?? 'empty-mapping', name: '实际子音符', length: Math.max(project.ppq, ...hits.map(note => (note.offsetBeats + note.durationBeats) * project.ppq)), notes: rollNotes };
-  const rollTrack = { ...sourceTrack, id: 'drum-editor-track', instrumentId: drawingInstrument, locked: false, color: '#83baa9' };
+  const rollTrack = { ...sourceTrack, id: 'drum-editor-track', instrumentId: drawingInstrument, locked: false, color: sourceTrack.color };
   const meter = useMemo(() => createMeterMap({ ...project, timeSignatures: [{ tick: 0, numerator: 4, denominator: 4 }] }), [project]);
   const error = presetError(draft.presets);
   const context = `${preset?.id}/${mapping?.id}/${hit?.id}`;
@@ -118,7 +143,7 @@ export function DrumPresetDialog({ project, trackId, onApply, onClose, onAuditio
       if (!typing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? redo() : undo(); }
       if (!typing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); redo(); }
       if (!typing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); setSelected(new Set(rollNotes.map(note => note.id))); }
-      if (!typing && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); editMapping(mapping => { mapping.notes = mapping.notes.filter(note => !selected.has(note.id)); }); setSelected(new Set()); }
+      if (!typing && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); deleteSelectedHits(); }
       if (event.key === 'Tab') {
         const fields = [...dialog.current!.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),canvas[tabindex], [tabindex="0"]')].filter(element => element.getClientRects().length);
         if (fields.length && event.shiftKey && document.activeElement === fields[0]) { event.preventDefault(); fields[fields.length-1].focus(); }
@@ -146,8 +171,8 @@ export function DrumPresetDialog({ project, trackId, onApply, onClose, onAuditio
               <label>吸附<select aria-label="子音符吸附" value={snap} onChange={event=>setSnap(+event.target.value)}><option value={0}>自由</option>{[4,8,16,32,64,128].map(value=><option key={value} value={value}>1/{value}</option>)}</select></label>
               <button onClick={()=>{ const id=uid(); editMapping(value=>{value.notes.push({id,instrumentId:drawingInstrument,midi:66,offsetBeats:0,durationBeats:.25,velocity:1});}); setFilter('all'); setSelected(new Set([id])); }}>＋ 子音符</button><button onClick={()=>setViewRequest(value=>({id:value.id+1,mode:'all'}))}>全部音符</button><button disabled={!past.length} onClick={undo}>撤销</button><button disabled={!future.length} onClick={redo}>重做</button>
             </div>
-            <div className="drum-roll" data-testid="drum-mapping-piano"><PianoRoll instruments={project.instruments} pattern={rollPattern} track={rollTrack} ppq={project.ppq} selected={selected} tool={tool} snap={snap} noteLength={16} zoom={zoom} playhead={0} meter={meter} origin={0} preset="fl" viewKey={`${preset!.id}/${mapping.id}/${filter}`} viewRequest={viewRequest} onZoom={setZoom} onSelect={setSelected} onEdit={(_label, edit)=>editMapping(value=>{ const visible = new Set(rollNotes.map(note=>note.id)); const edited = edit(rollNotes); value.notes = [...value.notes.filter(note=>!visible.has(note.id)),...edited.map(note=>({id:note.id,instrumentId:note.instrumentId ?? drawingInstrument,midi:note.midi,offsetBeats:note.tick/project.ppq,durationBeats:note.duration/project.ppq,velocity:note.velocity}))]; })} onAudition={(midi,note)=>audition([{id:uid(),instrumentId:note?.instrumentId??drawingInstrument,midi,offsetBeats:0,durationBeats:.25,velocity:note?.velocity??1}])} onFocus={()=>{}} onSeek={()=>{}} onTrimRegion={()=>{}} /></div>
-            <div className="drum-hit-properties"><strong>所选子音符</strong>{hit ? <><label>乐器<select aria-label="子音符乐器" value={hit.instrumentId} onChange={event=>updateHit({instrumentId:event.target.value})}>{project.instruments.map(instrument=><option key={instrument.id} value={instrument.id}>{instrument.name}</option>)}</select></label><label>音高<CommitNumberInput value={hit.midi} min={0} max={127} integer contextKey={context} aria-label="子音符实际 MIDI" onCommit={midi=>updateHit({midi})} /></label><span>{noteName(hit.midi)}</span><label>延迟 / 拍<CommitNumberInput value={hit.offsetBeats} min={0} max={256} step={.001} contextKey={context} aria-label="子音符延迟拍数" onCommit={offsetBeats=>updateHit({offsetBeats})} /></label><label>时值 / 拍<CommitNumberInput value={hit.durationBeats} min={1/32768} max={256} step={.001} contextKey={context} aria-label="子音符时值拍数" onCommit={durationBeats=>updateHit({durationBeats})} /></label><label>力度 ×<CommitNumberInput value={hit.velocity} min={0} max={1} step={.01} contextKey={context} aria-label="子音符力度倍率" onCommit={velocity=>updateHit({velocity})} /></label><button onClick={()=>audition([hit])}>试听单音</button></> : <span>在卷帘中选择音符以编辑属性</span>}<button disabled={!selected.size} onClick={()=>{editMapping(m=>{m.notes=m.notes.filter(note=>!selected.has(note.id));});setSelected(new Set());}}>删除所选</button></div>
+            <div className="drum-roll" data-testid="drum-mapping-piano"><PianoRoll instruments={project.instruments} pattern={rollPattern} track={rollTrack} ppq={project.ppq} selected={selected} tool={tool} snap={snap} noteLength={16} zoom={zoom} playhead={0} meter={meter} origin={0} preset="fl" viewKey={rollViewKey} viewRequest={viewRequest} editFeedback={deletionFeedback.current?.feedback} onZoom={setZoom} onSelect={setSelected} onEdit={(_label, edit)=>editMapping(value=>{ const visible = new Set(rollNotes.map(note=>note.id)); const edited = edit(rollNotes); value.notes = [...value.notes.filter(note=>!visible.has(note.id)),...edited.map(note=>({id:note.id,instrumentId:note.instrumentId ?? drawingInstrument,midi:note.midi,offsetBeats:note.tick/project.ppq,durationBeats:note.duration/project.ppq,velocity:note.velocity}))]; })} onAudition={(midi,note)=>audition([{id:uid(),instrumentId:note?.instrumentId??drawingInstrument,midi,offsetBeats:0,durationBeats:.25,velocity:note?.velocity??1}])} onFocus={()=>{}} onSeek={()=>{}} onTrimRegion={()=>{}} /></div>
+            <div className="drum-hit-properties"><strong>所选子音符</strong>{hit ? <><label>乐器<select aria-label="子音符乐器" value={hit.instrumentId} onChange={event=>updateHit({instrumentId:event.target.value})}>{project.instruments.map(instrument=><option key={instrument.id} value={instrument.id}>{instrument.name}</option>)}</select></label><label>音高<CommitNumberInput value={hit.midi} min={0} max={127} integer contextKey={context} aria-label="子音符实际 MIDI" onCommit={midi=>updateHit({midi})} /></label><span>{noteName(hit.midi)}</span><label>延迟 / 拍<CommitNumberInput value={hit.offsetBeats} min={0} max={256} step={.001} contextKey={context} aria-label="子音符延迟拍数" onCommit={offsetBeats=>updateHit({offsetBeats})} /></label><label>时值 / 拍<CommitNumberInput value={hit.durationBeats} min={1/32768} max={256} step={.001} contextKey={context} aria-label="子音符时值拍数" onCommit={durationBeats=>updateHit({durationBeats})} /></label><label>力度 ×<CommitNumberInput value={hit.velocity} min={0} max={1} step={.01} contextKey={context} aria-label="子音符力度倍率" onCommit={velocity=>updateHit({velocity})} /></label><button onClick={()=>audition([hit])}>试听单音</button></> : <span>在卷帘中选择音符以编辑属性</span>}<button disabled={!selected.size} onClick={deleteSelectedHits}>删除所选</button></div>
             <div className="drum-editor-help"><span>点击空白绘制 · 拖动调整音高与时间 · 右边缘调整时值 · 下方力度条编辑倍率</span><span>{hits.length} 个子音符 / 1 个触发事件</span></div>
             <div className="drum-overlap-list" aria-label="子音符明细">{hits.map(note=><button key={note.id} className={selected.has(note.id)?'active':''} onClick={()=>setSelected(new Set([note.id]))}>{project.instruments.find(instrument=>instrument.id===note.instrumentId)?.name ?? '缺失乐器'} · {noteName(note.midi)} · +{note.offsetBeats} 拍 · ×{note.velocity}</button>)}</div>
             <button className="drum-delete-trigger" onClick={()=>navigate(()=>change(next=>{next.presets.find(p=>p.id===preset!.id)!.mappings=next.presets.find(p=>p.id===preset!.id)!.mappings.filter(m=>m.id!==mapping.id);} ))}>删除此触发键</button>
@@ -155,7 +180,7 @@ export function DrumPresetDialog({ project, trackId, onApply, onClose, onAuditio
         </main>
       </div>
       <div className="drum-feedback" aria-live="polite">{message || error || (missing.length ? `当前轨道有未映射触发键：${missing.map(noteName).join('、')}。请补全映射后播放。` : hits.some(note=>!inNoteBlockRange(note.midi,project.instruments.find(instrument=>instrument.id===note.instrumentId)?.rootMidi)) ? '部分实际音高超出原版音符盒音域；导出时请检查转换提示。' : '延迟使用拍单位保存，不受工程 PPQ 变化影响。MIDI / NBS / 音频导出使用实际子音符。')}</div>
-      <footer><span>取消会丢弃本窗口修改；应用后可在主工程撤销。</span><div className="drum-actions"><button onClick={onClose}>取消</button><button className="primary" disabled={!!error} onClick={()=>{if(flushDrafts()) {const issue=presetError(current.current.presets);if(issue){setMessage(issue);return;}onStop();try {onApply(current.current.presets,current.current.presetId);} catch (error) {setMessage(error instanceof Error ? error.message : String(error));}}}}>应用修改</button></div></footer>
+      <footer><span>取消会丢弃本窗口修改；应用后可在主工程撤销。</span><div className="drum-actions"><button onClick={onClose}>取消</button><button className="primary" disabled={!!error} onClick={()=>{if(flushDrafts()) {const issue=presetError(current.current.presets);if(issue){setMessage(issue);return;}onStop();try {onApply(current.current.presets,current.current.presetId,baseRevision.current);} catch (error) {setMessage(error instanceof Error ? error.message : String(error));}}}}>应用修改</button></div></footer>
     </section>
   </div>;
 }

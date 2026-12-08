@@ -1,4 +1,4 @@
-import { assertNotes, resourceIndex, assertInstrument, assetBytes, sameInstrument, sameAsset, sizeBudget, NBSX_SAVE_TIMESTAMP } from './clipboard-resources';
+import { assertNotes, resourceIndex, assertInstrument, assetBytes, sameInstrument, sameAsset, sizeBudget, NBSX_SAVE_TIMESTAMP, rescaleTick } from './clipboard-resources';
 import { uid, validateProject } from './project';
 import type { Asset, Diagnostic, Instrument, Note, Project } from './types';
 
@@ -115,7 +115,10 @@ export function planNotePaste(targetProject: Project, clipboard: NoteClipboard, 
   const preserveRoute = clipboard.sourceProjectId === targetProject.id && clipboard.documentKey === documentKey && clipboard.sourceTrackId === targetTrackId;
   let resetRoutes = 0;
   const notes = clipboard.notes.map(note => {
-    const tick = targetTick + (note.tick - firstTick) * ratio, duration = note.duration * ratio;
+    const relative = note.tick - firstTick;
+    const onset = rescaleTick(relative, clipboard.ppq, targetProject.ppq);
+    const tick = Math.round(targetTick) + onset;
+    const duration = rescaleTick(relative + note.duration, clipboard.ppq, targetProject.ppq) - onset;
     // Editing grows a pattern through onset + 1; the saved pattern length must
     // remain within the same schema bound even for zero-duration notes.
     if (!finite(tick, 0, MAX_TICK - 1) || !finite(duration, 0, MAX_TICK)) throw new Error('粘贴换算后的音符时间或时值超过工程范围。');

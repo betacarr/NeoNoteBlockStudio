@@ -15,6 +15,7 @@ const code = transformSync(source.slice(start, end), { loader: 'ts', target: 'es
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 function fixture() {
   const project = createProject('Keep current'), imported = createProject('Imported FLP');
+  const session = { revision: 0 };
   const projectRef = { current: project }, savedSnapshot = { current: project as typeof project | undefined }, numberEditOwner = { current: { project, generation: 0 } };
   const flpOpenTicket = { current: 0 }, flpCommitTicket = { current: undefined as number | undefined };
   const state = { review: undefined as any, modal: null as string | null, message: '', dirty: false };
@@ -24,17 +25,26 @@ function fixture() {
   const desktop = { inspectFlpSamples: vi.fn(async () => ({})), clearRecovery: vi.fn(async (_id: string) => {}) };
   const confirm = vi.fn(() => true), setMessage = vi.fn((value: string) => { state.message = value; });
   const adopt = vi.fn((next: typeof project) => { flpOpenTicket.current++; projectRef.current = next; state.review = undefined; state.modal = null; });
-  const scope = { ...noteOnlyAppHarnessBoundaries(), projectRef, savedSnapshot, numberEditOwner, flpOpenTicket, flpCommitTicket, flpImport: state.review,
+  const scope = { ...noteOnlyAppHarnessBoundaries(), session, projectRef, savedSnapshot, numberEditOwner, flpOpenTicket, flpCommitTicket, flpImport: state.review,
     recordDiagnostic: vi.fn(), validateProject, importMidi, confirmProjectReplacement: vi.fn(async () => projectRef.current === savedSnapshot.current || confirm()), clearPreviousRecovery: async (id: string) => desktop.clearRecovery(id), keysHeld: { current: new Map() }, window: { desktop, confirm }, prepareFlpImport, withFlpSampleChecks, importFlp, adopt,
-    setFlpImport: (value: any) => { state.review = value; }, setModal: (value: string | null) => { state.modal = value; }, setMessage,
+    setFlpImport: (value: any) => { state.review = value; }, setModal: (value: string | null) => { state.modal = value; }, setMessage, openFailure: (error: Error) => setMessage(error.message),
     setDirty: (value: boolean) => { state.dirty = value; }, finishNumberDraft: vi.fn(() => true) };
   const actions = () => Function(...Object.keys(scope), `${code}\nreturn {openBytes,beginFlpImport,cancelFlpImport,finishFlpImport};`)(...Object.values({ ...scope, flpImport: state.review }));
-  return { project, imported, projectRef, savedSnapshot, numberEditOwner, state, plan, prepareFlpImport, withFlpSampleChecks, importFlp, desktop, confirm, adopt, scope,
+  return { project, imported, session, projectRef, savedSnapshot, numberEditOwner, state, plan, prepareFlpImport, withFlpSampleChecks, importFlp, desktop, confirm, adopt, scope,
     open: (path?: string) => actions().openBytes('test.flp', Uint8Array.of(1), path), openBytes: (name: string, bytes: Uint8Array) => actions().openBytes(name, bytes), cancel: () => actions().cancelFlpImport(), finish: () => actions().finishFlpImport([]),
     stale: () => { projectRef.current = structuredClone(projectRef.current); numberEditOwner.current.generation++; } };
 }
 
 describe('FLP review and adoption transaction', () => {
+  it('rejects a review when the session revision changes without replacing the current project object', async () => {
+    const test = fixture();
+    await test.open();
+    test.session.revision++;
+    await test.finish();
+    expect(test.projectRef.current).toBe(test.project);
+    expect(test.importFlp).not.toHaveBeenCalled();
+    expect(test.state.message).toContain('当前工程已更改');
+  });
   it('parses and fingerprints before presenting review, leaving project/recovery/history intact on cancel', async () => {
     const test = fixture(); test.savedSnapshot.current = undefined;
     await test.open('D:/music/test.flp');

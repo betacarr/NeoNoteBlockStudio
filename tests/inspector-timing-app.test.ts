@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -77,11 +78,11 @@ function fixture(field: Field, setup: (project: Project) => void = () => {}) {
       setHasNumberDraft: (value: boolean) => { state.pending = value; }, setMessage, produce, history, future,
       selectionSnapshot: (value = projectRef.current) => normalizeEditorSelection(value, { trackId: track?.id, regionId: region?.id, noteIds: [...selectedNotes], focus: 'piano' }),
       setProject: (value: Project) => { state.project = value; }, setDirty: (value: boolean) => { state.dirty = value; }, setRevision: (update: (value: number) => number) => { state.revision = update(state.revision); },
-      changeSelectedNotes, notesUnchanged, applyNoteEdit, growEditedPattern, inspectorBeatTicks, noteTimingError, regionLengthError,
+      changeSelectedNotes, notesUnchanged, applyNoteEdit, growEditedPattern, inspectorBeatTicks, noteTimingError, regionLengthError, MAX_PROJECT_TICK,
       portable: false, library: undefined, flattenNotes, bytesToBase64, saveNbsx: encode,
       flushActiveNumberInput: () => input.flush(), previewRecordingProject, recordingProjectsEqual, keysHeld: { current: new Map() }, engine: { position: () => undefined }, editorDocumentKey: 4,
       savedSnapshot, filePath: undefined, setFilePath: vi.fn(), setRecovery: vi.fn(), window: { desktop }, localStorage: { removeItem: vi.fn() } };
-    app = Function(...Object.keys(scope), `${code}\nreturn {setNumberPending,commitNoteNumber,commitRegionLength,finishNumberDraft,save};`)(...Object.values(scope)) as AppFunctions;
+    app = appCallback(scope, `${code}\nreturn {setNumberPending,commitNoteNumber,commitRegionLength,finishNumberDraft,save};`) as AppFunctions;
     const jsxScope = { ...scope, ...app, firstNote: notes[0], MAX_PROJECT_TICK, CommitNumberInput: NumberMarker, element };
     const { props: actual } = Function(...Object.keys(jsxScope), bindings[field])(...Object.values(jsxScope)) as { props: CommitNumberInputProps };
     const props = { ...actual, onCommit: (value: number) => { const result = actual.onCommit(value); commits.push({ value, result }); return result; },
@@ -95,6 +96,13 @@ function fixture(field: Field, setup: (project: Project) => void = () => {}) {
 const withoutTimestamp = (project: Project) => { const copy = structuredClone(project); delete (copy as Partial<Project>).modifiedAt; return copy; };
 
 describe('inspector timing through actual input and App callbacks (isolated integration)', () => {
+  it('accepts the minimum quarter-beat region edit at an odd PPQ and saves integer ticks', async () => {
+    const test = fixture('region', project => { project.ppq = 97; });
+    test.input().change('.25');
+    const saved = await test.app().save();
+    expect(saved, JSON.stringify(test.setMessage.mock.calls)).toBe(true);
+    expect(test.saved().regions[0].length).toBe(24);
+  });
   it.each(['tick', 'duration', 'region'] as const)('rejects a huge %s scalar at the actual JSX max without calling the business callback', async field => {
     const test = fixture(field), input = test.input(), max = MAX_PROJECT_TICK / test.before.ppq, future = test.future.current;
     expect(input.props().max).toBe(max); input.change(String(max * 2)); input.key('Enter');
@@ -146,14 +154,14 @@ describe('inspector timing through actual input and App callbacks (isolated inte
     expect(test.projectRef.current.patterns[0].notes[0].tick + test.projectRef.current.patterns[0].notes[0].duration).toBeGreaterThan(MAX_PROJECT_TICK);
   });
 
-  it('keeps the loop period unchanged for a fractional onset still inside the source end', async () => {
+  it('rounds a fractional beat to its nearest tick before checking the loop period', async () => {
     const test = fixture('tick', project => {
-      project.ppq = 1; project.patterns[0].length = 1; project.regions[0].length = 8; project.regions[0].loop = true;
-      project.patterns[0].notes = [{ ...newNote(.25, 60, .5), id: 'selected-note' }]; project.patterns[0].midiEvents = [];
+      project.ppq = 3; project.patterns[0].length = 4; project.regions[0].length = 8; project.regions[0].loop = true;
+      project.patterns[0].notes = [{ ...newNote(0, 60, 1), id: 'selected-note' }]; project.patterns[0].midiEvents = [];
     });
     test.input().change('.9375'); expect(await test.app().save()).toBe(true);
-    const expected = structuredClone(test.before); expected.patterns[0].notes[0].tick = .9375;
-    expect(withoutTimestamp(test.saved())).toEqual(withoutTimestamp(expected)); expect(test.projectRef.current.patterns[0].length).toBe(1);
+    const expected = structuredClone(test.before); expected.patterns[0].notes[0].tick = 3;
+    expect(withoutTimestamp(test.saved())).toEqual(withoutTimestamp(expected)); expect(test.projectRef.current.patterns[0].length).toBe(4);
     expect(test.projectRef.current.regions[0].length).toBe(8); expect(test.history.current).toHaveLength(1);
   });
 });

@@ -1,21 +1,62 @@
 /* Optional floating material. Musical canvases and main application chrome keep their pixels. */
-.appearance-settings h3{margin:0 0 10px;font-size:13px;color:#d2ded7}
-.appearance-choice{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:18px;border:1px solid #515c56;border-radius:8px;background:#282e2b;cursor:pointer}
-.appearance-choice>span{display:flex;flex-direction:column;gap:7px}.appearance-choice strong{font-size:14px;color:#e0ece5}.appearance-choice small{font-size:11px;line-height:1.7;color:#b7c4bd}
-.appearance-choice input[role=switch]{appearance:none;flex-shrink:0;position:relative;width:40px;height:24px;margin:0;padding:0;border:1px solid #78847d;border-radius:14px;background:#434b46;cursor:pointer}
-.appearance-choice input[role=switch]::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#f0f5f2;transition:transform 140ms ease}
-.appearance-choice input[role=switch]:checked{background:#608a71;border-color:#a4d2b6}.appearance-choice input[role=switch]:checked::after{transform:translateX(16px)}
-.appearance-state{margin:14px 0 7px;color:#bdd0c3;font-size:11px}
+.appearance-settings h3{margin:0 0 10px;font-size:13px;color:var(--fg-primary)}
+.appearance-choice{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:18px;border:1px solid var(--border-strong);border-radius:var(--radius-card);background:var(--glass-control);cursor:pointer}
+.appearance-choice>span{display:flex;flex-direction:column;gap:7px}.appearance-choice strong{font-size:14px;color:var(--fg-primary)}.appearance-choice small{font-size:11px;line-height:1.7;color:var(--fg-secondary)}
+.appearance-choice input[role=switch]{appearance:none;flex-shrink:0;position:relative;width:40px;height:24px;margin:0;padding:0;border:1px solid var(--border-strong);border-radius:var(--radius-pill);background:var(--glass-active);cursor:pointer}
+.appearance-choice input[role=switch]::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--accent);transition:transform 140ms ease}
+.appearance-choice input[role=switch]:checked{background:var(--fg-muted);border-color:var(--accent-border)}.appearance-choice input[role=switch]:checked::after{transform:translateX(16px)}
+.appearance-state{margin:14px 0 7px;color:var(--fg-primary);font-size:11px}
 .liquid-glass-definitions{position:fixed;top:0;left:0;pointer-events:none;overflow:visible}
-.studio[data-appearance=liquid-glass] :is(.menu-items,[data-glass-surface],.status-message,.glass-tooltip){border-radius:12px;color:#e8eeeb;border-color:#c3d4cc66;box-shadow:0 8px 28px #0007,inset 0 1px #f2fff52b;background:#29302e!important}
-.studio[data-appearance=liquid-glass] .liquid-glass-surface{isolation:isolate;background:transparent!important}
-.studio[data-appearance=liquid-glass] .liquid-glass-backdrop{position:absolute;top:0;left:0;z-index:-1;pointer-events:none;overflow:hidden;border-radius:inherit;background:#29292999;box-shadow:inset 0 1px #fff6,inset 1px 0 #e9fff426,inset -1px 0 #e4f1ff26,inset 0 -1px #0005}
-.studio[data-appearance=liquid-glass] .liquid-glass-backdrop::before{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:linear-gradient(135deg,#fff2,#fff0 32% 74%,#d4eaff0d);box-shadow:inset 0 0 0 1px #f3fff51a}
-.studio[data-appearance=liquid-glass] :is(.menu-items,[data-glass-surface]) button{color:#e8eeeb}
-.studio[data-appearance=liquid-glass] :is(.menu-items,[data-glass-surface]) button:is(:hover,:focus-visible){background:#506a5c;color:#fff}
-.studio[data-appearance=liquid-glass] .menu-items kbd{color:#c3cbc7}
-.studio[data-appearance=liquid-glass] .status-message{box-shadow:inset 0 1px #f2fff51a;border:1px solid #c3d4cc24;padding:2px 7px;min-height:23px;font-size:inherit}
-.glass-tooltip{position:fixed;z-index:1200;max-width:min(320px,calc(100vw - 16px));padding:8px 12px;font-size:11px;line-height:1.6;pointer-events:none;overflow-wrap:anywhere;color:#e8eeeb;background:#29302e;border:1px solid #c3d4cc66;border-radius:12px}
-@supports(corner-shape:squircle){.studio[data-appearance=liquid-glass] :is(.menu-items,[data-glass-surface],.status-message,.glass-tooltip,.liquid-glass-backdrop,.liquid-glass-backdrop::before){corner-shape:squircle}}
-@media(prefers-reduced-motion:reduce){.appearance-choice input[role=switch]::after{transition:none}}
-@media(forced-colors:active){.studio[data-appearance=liquid-glass] :is(.menu-items,[data-glass-surface],.status-message,.glass-tooltip){background:Canvas!important;color:CanvasText;border-color:CanvasText;box-shadow:none}.studio[data-appearance=liquid-glass] :is(.menu-items,[data-glass-surface]) button,.studio[data-appearance=liquid-glass] .menu-items kbd{color:CanvasText}.appearance-choice{background:Canvas;border-color:ButtonText}.appearance-choice strong,.appearance-choice small,.appearance-settings h3,.appearance-state{color:CanvasText}.appearance-choice input[role=switch]{appearance:auto;width:24px}.appearance-choice input[role=switch]::after{display:none}}
+
+.liquid-glass-surface {
+  isolation: isolate;
+  background: transparent !important;
+  backdrop-filter: none !important;
+}
+.liquid-glass-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--glass-float);
+  box-shadow: inset 0 1px 0 var(--glass-highlight);
+}
+.liquid-glass-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(135deg,var(--glass-control),transparent 36%);
+}
+
+.studio[data-glass-mode="solid"] :is(.menu-items, [data-glass-surface], .actions-list,
+  .modal, .glass-tooltip, .audio-assist-dialog, .drum-preset-dialog, .agent-game-ruler-tooltip),
+body:has(.studio[data-glass-mode="solid"]) :is(.agent-activity-panel[data-layout="floating"],
+  .agent-layout-picker, .agent-activity-options) {
+  background: var(--bg-well) !important;
+  backdrop-filter: none !important;
+}
+
+.studio[data-glass-mode="solid"] .drum-preset-dialog::before {
+  display: none;
+}
+.glass-tooltip {
+  position: fixed;
+  z-index: 1200;
+  max-width: min(320px,calc(100vw - 16px));
+  padding: 6px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  pointer-events: none;
+  overflow-wrap: anywhere;
+  color: var(--fg-primary);
+  border-radius: var(--radius-control);
+}
+@media(prefers-reduced-motion:reduce) { .appearance-choice input[role=switch]::after { transition:none } }
+@media(forced-colors:active) {
+  .appearance-choice input[role=switch] { appearance:auto; width:24px }
+  .appearance-choice input[role=switch]::after { display:none }
+}

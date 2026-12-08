@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Waveform, X } from '@phosphor-icons/react';
-import type { Project } from '../core/types';
+import type { Preferences, Project } from '../core/types';
 import type { MeterMap } from '../core/meter';
 import { createTempoMap } from '../core/time';
 import type { WaveformPeaks } from '../core/reference';
@@ -24,7 +24,7 @@ export function ReferenceHeader(props: HeaderProps) {
   const getOwner = () => latest.current.getGestureOwner?.() ?? latest.current.gestureOwner ?? latest.current.reference;
   return <div className="reference-header"><div><Waveform size={14} /><strong title={name}>{name}</strong><button aria-label="移除参考音频" onClick={onRemove}><X size={12} /></button></div><div><label>起点<CommitNumberInput aria-label="参考音频起始四分拍" min={0} max={1e12 / ppq} step={.25} value={reference.startTick / ppq} contextKey={context} onPendingChange={pending => props.onNumberPending?.('reference-start', pending)} onCommit={start => onChange({ startTick: start * ppq })} /></label><label>音量<CommitRangeInput aria-label="参考音频音量" min={0} max={1} step={.01} value={reference.gain} contextKey={context} owner={owner} getOwner={getOwner} onPrepare={flushActiveNumberInput} onPreview={() => {}} onCommit={gain => onChange({ gain })} formatValue={gain => `${Math.round(gain * 100)}%`} /></label></div></div>;
 }
-interface Props { project: Project; name: string; peaks?: WaveformPeaks; meter: MeterMap; step: number; scale: number; scroll: RefObject<HTMLDivElement | null>; left: number; width: number; onChange: Change; onSeek: (tick: number) => void; gestureOwner?: object; getGestureOwner?: () => object; onPreviewExtent?: (owner: object, endTick?: number) => void }
+interface Props { appearance?: Preferences['appearance']; project: Project; name: string; peaks?: WaveformPeaks; meter: MeterMap; step: number; scale: number; scroll: RefObject<HTMLDivElement | null>; left: number; width: number; onChange: Change; onSeek: (tick: number) => void; gestureOwner?: object; getGestureOwner?: () => object; onPreviewExtent?: (owner: object, endTick?: number) => void }
 export function ReferenceLane(props: Props) {
   const { project, name, peaks, meter, step, scale, scroll, left, width, onSeek, gestureOwner } = props;
   const timing = useMemo(() => createTempoMap(project), [project.ppq, project.tempos]);
@@ -123,6 +123,6 @@ export function ReferenceLane(props: Props) {
         onPointerCancel={e => { if (drag.current?.pointer === e.pointerId) cancel(); }}
         onLostPointerCapture={e => { if (drag.current?.pointer === e.pointerId) cancel(); }}>{name} · {peaks ? `${peaks.duration.toFixed(1)} 秒` : '正在读取…'}</span>
     </div>
-    <ReferenceWaveform peaks={peaks} timing={timing} startTick={startTick} scale={scale} left={left} width={width} />
+    <ReferenceWaveform appearance={props.appearance} peaks={peaks} timing={timing} startTick={startTick} scale={scale} left={left} width={width} />
   </div>;
 }

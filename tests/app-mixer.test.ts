@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -33,7 +34,7 @@ function fixture() {
       setInstrumentFilter:(value:string) => { state.filter = value; },setSelectedTrack:(value:string) => { state.selectedTrack=value; },setSelectedRegion:(value:string) => { state.selectedRegion=value; },
       selectedRegionsRef, instrumentFilterRef, setSelectedRegions:vi.fn(),
       setSelectedNotes:(value:Set<string>) => { state.selectedNotes=value; },setFocus:(value:string) => { state.focus=value; },setMessage:(value:string) => { state.message=value; }, finishNumberDraft };
-    return Function(...Object.keys(scope),`${code}\nreturn {changeMixerTrack,changeMixerMaster,filterInstruments,selectMixerTrack};`)(...Object.values(scope)) as {
+    return appCallback(scope, `${code}\nreturn {changeMixerTrack,changeMixerMaster,filterInstruments,selectMixerTrack};`) as {
       changeMixerTrack:(id:string,patch:Partial<Track>)=>void;changeMixerMaster:(value:number)=>void;filterInstruments:(value:string)=>void;selectMixerTrack:(value:Track)=>void;
     };
   };

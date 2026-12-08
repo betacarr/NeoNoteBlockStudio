@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -86,7 +87,7 @@ function fixture({ locked = false, missingPattern = false, missingRegion = false
     setSelectedTrack: vi.fn(), setSelectedRegion: vi.fn(), setSelectedNotes: vi.fn(), setImportDiagnostics: vi.fn(),
     flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setInstrumentFilter: vi.fn(), selectedRegionsRef, instrumentFilterRef, setSelectedRegions: vi.fn(), liveClipboardTarget: { current: undefined },
     engine: { loadProjectSamples: vi.fn(async () => {}) } };
-  const createFunctions = (bindings: typeof scope) => Function(...Object.keys(bindings), `${numberCode}\nreturn {commit,undo,redo,adopt,setNumberPending,commitNoteNumber,commitRegionLength,finishNumberDraft,projectForSave};`)(...Object.values(bindings)) as NumberFunctions;
+  const createFunctions = (bindings: typeof scope) => appCallback(bindings, `${numberCode}\nreturn {commit,undo,redo,adopt,setNumberPending,commitNoteNumber,commitRegionLength,finishNumberDraft,projectForSave};`) as NumberFunctions;
   const functions = createFunctions(scope);
   // Capture a later App-render callback while preserving its real shared refs.
   const capture = () => {

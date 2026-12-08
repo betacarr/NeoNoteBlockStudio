@@ -170,7 +170,11 @@ if (prepareOnly) {
         assert(canvas.width > 0 && canvas.width <= Math.ceil((dom.viewport.clientWidth + 5) * dom.devicePixelRatio), `${fixture.file}: oversized backing store`);
         assert(!canvas.pixelReadbackError, `${fixture.file}: canvas pixel readback failed`);
       }
-      if (fixture.visiblePreview) { assert.equal(dom.canvases.length, 1); assert(dom.canvases[0].noteInkPixels > 0, `${fixture.file}: visible note thumbnail has no note ink`); }
+      if (fixture.visiblePreview) {
+        // At the start of a clip the second tile prepaints the next viewport.
+        assert(dom.canvases.length >= 1 && dom.canvases.length <= 2);
+        assert(dom.canvases[0].noteInkPixels > 0, `${fixture.file}: visible note thumbnail has no note ink`);
+      }
       else {
         assert.equal(dom.canvases.length, 0, 'Far bar601 region should not allocate an offscreen thumbnail at initial import');
         assert(dom.regions[0].rect.x >= dom.viewport.rect.right, 'Far region should initially be outside the viewport');

@@ -348,3 +348,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 See third_party/noteblockstudio-glass/NOTICE.txt for adaptation boundaries. The existing shuding/liquid-glass MIT attribution remains applicable to the web integration.
+
+## SoundFont synthesis and MCP
+
+- SpessaSynth Core 4.4.13 by spessasus provides SF2, SF3 and DLS playback under Apache License 2.0. [License](third_party/agent-audio/spessasynth-core-LICENSE.txt) · [Upstream](https://github.com/spessasus/spessasynth_core)
+- stb-vorbis 0.0.8 by spessasus provides Vorbis decoding under Apache License 2.0. Its included stb_vorbis decoder retains its original public-domain or MIT dedication. [Wrapper license](third_party/agent-audio/stb-vorbis-LICENSE.txt) · [Upstream](https://github.com/spessasus/stb-vorbis)
+- Model Context Protocol TypeScript SDK 1.32.2, copyright 2024 Anthropic, PBC, is distributed with the standalone MCP adapter under MIT. [License](third_party/agent-audio/mcp-sdk-LICENSE.txt) · [Upstream](https://github.com/modelcontextprotocol/typescript-sdk)
+- GeneralUser GS by S. Christian Collins is an optional user-initiated download from the original project. The sound bank uses the author's own license. [Author's license](https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/documentation/LICENSE.txt)

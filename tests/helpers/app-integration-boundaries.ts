@@ -2,6 +2,7 @@ import { commitProjectEdit, stepEditHistory } from '../../src/core/edit-history'
 import { trackDeleteScope } from '../../src/core/track-management';
 import { projectUsesExternalAudio } from '../../src/core/audio-assist';
 import { renderNoteEvents } from '../../src/core/project';
+import { pianoPasteBounds } from '../../src/ui/piano-edit-feedback';
 
 /** Inert host/UI boundaries for the legacy note-only App callback harnesses.
  * Audio selection begins empty, text has no mounted pending editor, and no
@@ -12,6 +13,8 @@ import { renderNoteEvents } from '../../src/core/project';
 export function noteOnlyAppHarnessBoundaries() {
   const selectedAudioClipsRef = { current: new Set<string>() };
   return {
+    clipPlacement: { current: null }, reportPianoEdit: () => {}, pianoPasteBounds,
+    showHub: false, hubVisible: { current: false }, setShowHub: () => {}, setHasWorkspace: () => {}, setHubError: () => {}, rememberProject: () => {},
     commitProjectEdit, stepEditHistory, trackDeleteScope, projectUsesExternalAudio, renderNoteEvents,
     selectedAudioClipsRef, selectedAudioClips: selectedAudioClipsRef.current,
     primaryAudioClip: '', audioSelectionIssue: '', audioCopyIssue: '',

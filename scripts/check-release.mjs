@@ -14,6 +14,22 @@ const issues = [], archives = [], assets = [];
 const previewBank = JSON.parse(fs.readFileSync('third_party/minecraft-samples/manifest.json', 'utf8'));
 const previewFiles = new Map(previewBank.samples.map(sample => [`dist/sounds/${sample.file}`, sample]));
 
+const notices = [
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
+  'third_party/agent-audio/mcp-sdk-LICENSE.txt',
+  'third_party/agent-audio/spessasynth-core-LICENSE.txt',
+  'third_party/agent-audio/stb-vorbis-LICENSE.txt',
+  'third_party/liquid-glass/LICENSE',
+  'third_party/liquid-glass/NOTICE.txt',
+  'third_party/noteblockstudio-glass/LICENSE',
+  'third_party/noteblockstudio-glass/NOTICE.txt',
+  'third_party/flp2nbs/LICENSE',
+  'third_party/flp2nbs/NOTICE.txt',
+  'third_party/minecraft-samples/NOTICE.md',
+  'third_party/minecraft-samples/manifest.json',
+];
+
 for (const arch of new Set(architectures)) {
   const bundle = path.join(root, arch === 'arm64' ? 'mac-arm64' : 'mac', 'NeoNBS.app', 'Contents');
   const resources = mac ? path.join(bundle, 'Resources') : path.join(root, 'win-unpacked/resources');
@@ -21,17 +37,35 @@ for (const arch of new Set(architectures)) {
   const names = listPackage(archive).map(name => name.replaceAll('\\', '/').replace(/^\//, ''));
   const unpacked = path.join(resources, 'app.asar.unpacked');
   const privateStrings = [process.cwd(), homedir()].filter(Boolean).flatMap(value => [value, value.replaceAll('\\', '/')]).map(value => value.toLowerCase());
+  function checkPath(file, text) {
+    if (privateStrings.some(value => text.includes(value) || text.includes(value.replaceAll('\\', '\\\\')))
+      || (/\.(?:m?js|cjs|css|json|md|txt)$/i.test(file)
+        && /(?:[a-z]:[\\/]+(?:users|ai)[\\/]+|\/(?:users|home)\/)[\w.-]+[\\/]+/i.test(text)))
+      issues.push({ file, rule: 'developer-absolute-path' });
+  }
+  for (const tool of ['neonbs-mcp', 'neonbs-cli']) {
+    for (const item of ['index.mjs', 'THIRD_PARTY_LICENSES.txt']) {
+      const file = 'agent-tools/' + tool + '/' + item;
+      try {
+        const text = fs.readFileSync(path.join(resources, file), 'utf8');
+        if (!text.trim()) issues.push({ file, rule: 'empty-agent-tool-file' });
+        checkPath(file, text.toLowerCase());
+      } catch { issues.push({ file, rule: 'unreadable-agent-tool-file' }); }
+    }
+  }
   for (const name of names) {
-    if (/^(?:src|tests|scripts|docs)\/|(?:^|\/)(?:\.local|\.research|\.git)(?:\/|$)|\.map$|liquid.?glass|\.(?:nbsx|nbs|mid|midi|flp|wav|ogg|mp3|pcm|jar)$/i.test(name) && !previewFiles.has(name)) issues.push({ file: name, rule: 'unexpected-release-file' });
+    if (/^(?:src|tests|scripts|docs)\/|(?:^|\/)(?:\.local|\.research|\.git)(?:\/|$)|\.map$|\.(?:nbsx|nbs|mid|midi|flp|wav|ogg|mp3|pcm|jar)$/i.test(name) && !previewFiles.has(name)) issues.push({ file: name, rule: 'unexpected-release-file' });
     const nativeName = path.join(...name.split('/'));
     if (statFile(archive, nativeName).files) continue;
     let bytes;
     try { bytes = extractFile(archive, nativeName); } catch { issues.push({ file: name, rule: 'unreadable-release-file' }); continue; }
+    if (notices.includes(name) && name.startsWith('third_party/agent-audio/') && !bytes.equals(fs.readFileSync(name)))
+      issues.push({ file: name, rule: 'agent-license-mismatch' });
     const preview = previewFiles.get(name);
     if (preview && (bytes.length !== preview.bytes || createHash('sha1').update(bytes).digest('hex') !== preview.sha1 || createHash('sha256').update(bytes).digest('hex') !== preview.sha256)) issues.push({ file: name, rule: 'preview-sample-checksum' });
     const text = bytes.toString('utf8').toLowerCase();
-    if (privateStrings.some(value => text.includes(value) || text.includes(value.replaceAll('\\', '\\\\')))) issues.push({ file: name, rule: 'developer-absolute-path' });
-    if (/\.(?:cjs|js|css|json|md|txt)$/.test(name) && /liquid glass|仅供内测|内测功能/.test(text)) issues.push({ file: name, rule: 'unpublished-feature-text' });
+    checkPath(name, text);
+    if (/\.(?:cjs|js|css|json|md|txt)$/.test(name) && /仅供内测|内测功能/.test(text)) issues.push({ file: name, rule: 'unpublished-feature-text' });
   }
   const packaged = JSON.parse(extractFile(archive, 'package.json').toString());
   if (packaged.version !== metadata.version || packaged.build?.productName && packaged.build.productName !== 'NeoNBS') issues.push({ file: 'package.json', rule: 'release-metadata-mismatch' });
@@ -56,7 +90,7 @@ for (const arch of new Set(architectures)) {
     for (const file of ['LICENSE.electron.txt', 'LICENSES.chromium.html', 'NeoNBS.exe']) if (!fs.existsSync(path.join(root, 'win-unpacked', file))) issues.push({ file, rule: 'missing-runtime-file' });
     assets.push(...['setup', 'portable'].map(kind => `NeoNBS-${metadata.version}-x64-${kind}.exe`));
   }
-  for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'third_party/flp2nbs/LICENSE', 'third_party/flp2nbs/NOTICE.txt', 'third_party/minecraft-samples/NOTICE.md', 'third_party/minecraft-samples/manifest.json']) if (!names.includes(file)) issues.push({ file, rule: 'missing-license' });
+  for (const file of notices) if (!names.includes(file)) issues.push({ file, rule: 'missing-license' });
   for (const file of previewFiles.keys()) if (!names.includes(file)) issues.push({ file, rule: 'missing-preview-sample' });
   if (names.includes('third_party/minecraft-samples/manifest.json') && extractFile(archive, path.join('third_party', 'minecraft-samples', 'manifest.json')).toString() !== fs.readFileSync('third_party/minecraft-samples/manifest.json', 'utf8')) issues.push({ file: 'third_party/minecraft-samples/manifest.json', rule: 'preview-manifest-mismatch' });
   if (names.some(name => name.startsWith('third_party/opennbs-samples/'))) issues.push({ rule: 'obsolete-preview-bank' });

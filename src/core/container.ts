@@ -1,6 +1,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import type { Project } from './types';
-import { validateProject } from './project';
+import type { Diagnostic, Project } from './types';
+import { validateLegacyProject, validateProject } from './project';
+import { migrateProjectTicks } from './project-time';
 import { INSTRUMENTS } from './instruments';
 import { requireEmbeddedAudioWorkspace, validateAudioAssets } from './audio-assist';
 
@@ -35,7 +36,7 @@ export function saveNbsx(project: Project): Uint8Array {
   if (bytes.length > MAX_CONTAINER) throw new Error('工程文件超过 256 MB，请拆分工程或减少嵌入资源。');
   return bytes;
 }
-export function openNbsx(bytes: Uint8Array): Project {
+export function openNbsx(bytes: Uint8Array, onTimingMigration?: (warning: Diagnostic) => void): Project {
   if (bytes.byteLength > MAX_CONTAINER) throw new Error('工程文件大于 256 MB，请先使用外部资源引用。');
   let expanded = 0;
   const files = unzipSync(bytes, { filter: entry => {
@@ -47,7 +48,9 @@ export function openNbsx(bytes: Uint8Array): Project {
   if (files['mimetype'] && strFromU8(files['mimetype']) !== 'application/vnd.exnoteblock.project+zip') throw new Error('不是有效的 NBSX 工程。');
   const manifest = JSON.parse(strFromU8(files['project.json']));
   if (manifest?.format === 'nbsx' && manifest.version === 1) manifest.version = 2;
-  const project = validateProject(manifest);
+  const project = validateLegacyProject(manifest);
+  const migratedTiming = migrateProjectTicks(project);
+  if (migratedTiming) validateProject(project);
   validateAudioAssets(project.assets);
   // Older projects embedded the former default Chinese harp label. Preserve
   // user names and sample overrides; only migrate the unchanged built-in entry.
@@ -61,5 +64,6 @@ export function openNbsx(bytes: Uint8Array): Project {
   requireEmbeddedAudioWorkspace(project);
   if (project.midi && !project.assets.find(asset => asset.id === project.midi?.sourceAssetId)?.data) throw new Error('工程缺少嵌入的原始 MIDI 文件。');
   if (project.provenance?.kind === 'flp' && !project.assets.find(asset => asset.id === project.provenance?.metadata.sourceAssetId)?.data) throw new Error('工程缺少嵌入的原始 FLP 文件。');
+  if (migratedTiming) onTimingMigration?.({ severity: 'warning', code: 'nbsx-integer-ticks', message: `旧工程含小数 tick，已在原 PPQ（${project.ppq}）下对齐到最近的整数 tick。循环重复和片段裁剪边界可能有变化。` });
   return project;
 }

@@ -45,13 +45,18 @@ describe('PPQ-aware independent note clipboard', () => {
     expect(plan.instruments).toEqual([]); expect(plan.assets).toEqual([]); expect(source).toEqual(before);
   });
 
-  it('normalizes to the earliest input rather than input order, preserving zero and fractional time', () => {
-    const { source, target } = fixture(); source.ppq = 960; target.ppq = 480;
-    const notes = [{ ...newNote(20.5, 70, .25), id: 'later' }, { ...newNote(10.25, 60, 0), id: 'earlier' }];
+  it('rounds shared endpoints once and preserves a chord and a zero-duration note when converting 3 to 2 PPQ', () => {
+    const { source, target } = fixture(); source.ppq = 3; target.ppq = 2;
+    const notes = [
+      { ...newNote(10, 67, 2), id: 'later' },
+      { ...newNote(9, 60, 1), id: 'earlier' },
+      { ...newNote(9, 64, 1), id: 'chord' },
+      { ...newNote(12, 72, 0), id: 'zero' },
+    ];
     const copied = createNoteClipboard(source, notes, source.tracks[0].id, 1);
-    const plan = planNotePaste(target, copied, 7.125, target.tracks[0].id, 2);
-    expect(plan.notes.map(note => [note.tick, note.duration])).toEqual([[12.25, .125], [7.125, 0]]);
-    expect(notes.map(note => [note.tick, note.duration])).toEqual([[20.5, .25], [10.25, 0]]);
+    const plan = planNotePaste(target, copied, 7, target.tracks[0].id, 2);
+    expect(plan.notes.map(note => [note.midi, note.tick, note.duration])).toEqual([[67, 8, 1], [60, 7, 1], [64, 7, 1], [72, 9, 0]]);
+    expect(notes.map(note => [note.tick, note.duration])).toEqual([[10, 2], [9, 1], [9, 1], [12, 0]]);
   });
 
   it('clones only explicit instrument dependencies, not the source track default or unrelated assets', () => {

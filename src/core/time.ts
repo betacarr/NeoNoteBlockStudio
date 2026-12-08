@@ -3,7 +3,7 @@ import { createMeterMap, type MeterProject } from './meter';
 
 interface Fraction { numerator: bigint; denominator: bigint }
 interface FrameSegment { tick: number; tickExact: Fraction; secondsPerTick: Fraction; lower: bigint; remainderBound: bigint }
-const SECOND_SCALE = 10n ** 30n, MAX_SAFE_FRAME = BigInt(Number.MAX_SAFE_INTEGER);
+const SECOND_SCALE = 10n ** 30n, MAX_SAFE_POSITION = BigInt(Number.MAX_SAFE_INTEGER);
 const ZERO_FRACTION: Fraction = { numerator: 0n, denominator: 1n };
 const gcd = (a: bigint, b: bigint): bigint => { while (b) { const next = a % b; a = b; b = next; } return a; };
 const fraction = (numerator: bigint, denominator: bigint): Fraction => {
@@ -12,12 +12,26 @@ const fraction = (numerator: bigint, denominator: bigint): Fraction => {
   return { numerator: numerator / common, denominator: denominator / common };
 };
 
-/** Interpret saved numbers as their shortest round-trip decimal, not IEEE bits. */
-function decimalFraction(value: number): Fraction {
-  if (Number.isSafeInteger(value)) return { numerator: BigInt(value), denominator: 1n };
+/** Interpret saved numbers as their shortest round-trip decimal. */
+function decimalParts(value: number) {
   const [mantissa, exponentText] = value.toString().toLowerCase().split('e');
   const [whole, decimals = ''] = mantissa.split('.'), exponent = Number(exponentText ?? 0) - decimals.length;
-  const digits = BigInt(whole + decimals);
+  return { digits: BigInt(whole + decimals), exponent };
+}
+
+/** Scale the supplied decimal beat value without shifting a half-tick tie. */
+export function beatToTicks(beats: number, ppq: number, elapsedBeats = 0): number {
+  const product = (beats + elapsedBeats) * ppq;
+  if (!Number.isFinite(product) || !Number.isSafeInteger(ppq) ||
+      Math.abs(product - Math.floor(product) - 0.5) > Math.abs(product) * Number.EPSILON * 2) return product;
+  const onset = decimalParts(beats), elapsed = decimalParts(elapsedBeats);
+  const exponent = Math.min(onset.exponent, elapsed.exponent);
+  const sum = onset.digits * 10n ** BigInt(onset.exponent - exponent) + elapsed.digits * 10n ** BigInt(elapsed.exponent - exponent);
+  return Number(`${sum * BigInt(ppq)}e${exponent}`);
+}
+function decimalFraction(value: number): Fraction {
+  if (Number.isSafeInteger(value)) return { numerator: BigInt(value), denominator: 1n };
+  const { digits, exponent } = decimalParts(value);
   return exponent >= 0 ? { numerator: digits * 10n ** BigInt(exponent), denominator: 1n } : fraction(digits, 10n ** BigInt(-exponent));
 }
 function addFractions(a: Fraction, b: Fraction): Fraction {
@@ -95,25 +109,38 @@ class FrameTimeline {
   frame(tick: number, sampleRate: number, repetition?: { cycle: number; endTick: number }): number {
     if (!Number.isFinite(tick) || tick < 0 || !Number.isSafeInteger(sampleRate) || sampleRate <= 0) throw new RangeError('Frame queries require a finite nonnegative tick and positive safe-integer sample rate.');
     if (repetition && (!Number.isSafeInteger(repetition.cycle) || repetition.cycle < 0 || !Number.isFinite(repetition.endTick) || repetition.endTick < 0)) throw new RangeError('Frame repetition requires a nonnegative safe-integer cycle and finite nonnegative end tick.');
+    const result = this.quantize(tick, { numerator: BigInt(sampleRate), denominator: 1n }, repetition);
+    if (result > MAX_SAFE_POSITION) throw new RangeError('Frame position exceeds Number.MAX_SAFE_INTEGER.');
+    return Number(result);
+  }
+
+  gameTick(absoluteMidiTick: number, targetTps: number): number {
+    if (!Number.isFinite(absoluteMidiTick) || absoluteMidiTick < 0 || !Number.isFinite(targetTps) || targetTps <= 0) {
+      throw new RangeError('Game Tick queries require a finite nonnegative MIDI tick and positive finite target TPS.');
+    }
+    const result = this.quantize(absoluteMidiTick, decimalFraction(targetTps));
+    if (result > MAX_SAFE_POSITION) throw new RangeError('Game Tick position exceeds Number.MAX_SAFE_INTEGER.');
+    return Number(result);
+  }
+
+  private quantize(tick: number, rate: Fraction, repetition?: { cycle: number; endTick: number }): bigint {
     const note = this.bounded(tick), period = repetition?.cycle ? this.bounded(repetition.endTick) : undefined;
-    const cycle = BigInt(repetition?.cycle ?? 0), rate = BigInt(sampleRate);
+    const cycle = BigInt(repetition?.cycle ?? 0);
     const lower = note.lower + (period ? cycle * period.lower : 0n), error = note.remainderBound + (period ? cycle * period.remainderBound : 0n);
     // Every truncated duration contributes 0 <= remainder < 1 / SECOND_SCALE.
     // With error=0 this is the closed singleton {lower / SECOND_SCALE};
     // otherwise exact seconds lie in [lower, lower + error) / SECOND_SCALE.
     // Half-up is monotone: equal rounded endpoints prove the exact answer.
-    const first = halfUp(lower * rate, SECOND_SCALE), last = halfUp((lower + error) * rate, SECOND_SCALE);
-    let result = first;
-    if (first !== last) {
-      let value = this.exact(note);
-      if (period) {
-        const exactPeriod = this.exact(period), reduction = gcd(cycle, exactPeriod.denominator);
-        value = addFractions(value, { numerator: exactPeriod.numerator * (cycle / reduction), denominator: exactPeriod.denominator / reduction });
-      }
-      result = halfUp(value.numerator * rate, value.denominator);
+    const denominator = SECOND_SCALE * rate.denominator;
+    const first = halfUp(lower * rate.numerator, denominator);
+    const last = halfUp((lower + error) * rate.numerator, denominator);
+    if (first === last) return first;
+    let value = this.exact(note);
+    if (period) {
+      const exactPeriod = this.exact(period), reduction = gcd(cycle, exactPeriod.denominator);
+      value = addFractions(value, { numerator: exactPeriod.numerator * (cycle / reduction), denominator: exactPeriod.denominator / reduction });
     }
-    if (result > MAX_SAFE_FRAME) throw new RangeError('Frame position exceeds Number.MAX_SAFE_INTEGER.');
-    return Number(result);
+    return halfUp(value.numerator * rate.numerator, value.denominator * rate.denominator);
   }
 }
 
@@ -141,15 +168,65 @@ export class TempoMap {
   at(tick: number) { return this.events[this.index(tick, 'tick')]; }
   seconds(tick: number): number { const tempo = this.at(tick); return tempo.seconds + (tick - tempo.tick) / this.ppq * 60 / tempo.bpm; }
   tick(seconds: number): number { const tempo = this.events[this.index(seconds, 'seconds')]; return tempo.tick + (seconds - tempo.seconds) * this.ppq * tempo.bpm / 60; }
+  ticksForDuration(start: number, seconds: number): number {
+    let tick = start;
+    let i = this.index(start, 'tick');
+    // Integrate from the onset so a long elapsed project time cannot swallow a short duration.
+    for (; i + 1 < this.events.length; i++) {
+      const tempo = this.events[i], nextTick = this.events[i + 1].tick;
+      const untilNext = (nextTick - tick) / this.ppq * 60 / tempo.bpm;
+      if (seconds < untilNext) return tick - start + seconds * this.ppq * tempo.bpm / 60;
+      if (seconds === untilNext) return nextTick - start;
+      seconds -= untilNext;
+      tick = nextTick;
+    }
+    return tick - start + seconds * this.ppq * this.events[i].bpm / 60;
+  }
+  musicalTick(seconds: number, start?: number): number {
+    const origin = start ?? 0;
+    const tick = start === undefined ? this.tick(seconds) : origin + this.ticksForDuration(origin, seconds);
+    if (!Number.isFinite(tick) || tick <= 0 || seconds < 0) return tick;
+    const midpoint = Math.floor(tick) + 0.5;
+    const index = this.index(origin, 'tick'), endIndex = this.index(midpoint, 'tick');
+    const elapsedTickScale = this.events[endIndex].bpm * this.ppq / 60;
+    const error = Number.EPSILON * (Math.abs(tick) + (seconds + (start === undefined ? this.events[endIndex].seconds : 0)) * elapsedTickScale) * (endIndex - index + 4);
+    if (Math.abs(tick - midpoint) > error || midpoint < origin) return tick;
+    // Compare the entered decimal seconds with the half-tick threshold only
+    // when floating-point arithmetic could have crossed that threshold.
+    let threshold = ZERO_FRACTION;
+    for (let i = index; i <= endIndex; i++) {
+      const from = i === index ? origin : this.events[i].tick;
+      const to = i === endIndex ? midpoint : this.events[i + 1].tick;
+      const bpm = decimalFraction(this.events[i].bpm);
+      const secondsPerTick = fraction(60n * bpm.denominator, BigInt(this.ppq) * bpm.numerator);
+      threshold = addFractions(threshold, durationFraction(decimalFraction(from), decimalFraction(to), secondsPerTick));
+    }
+    const input = decimalFraction(seconds);
+    const comparison = input.numerator * threshold.denominator - threshold.numerator * input.denominator;
+    if (comparison === 0n) return midpoint;
+    if ((comparison < 0n) === (tick < midpoint)) return tick;
+    return comparison < 0n ? midpoint - Math.max(Number.MIN_VALUE, midpoint * Number.EPSILON) : midpoint;
+  }
   /**
    * Interpret finite nonnegative ticks/BPMs by their saved decimal numbers and
    * half-up round the complete time once, including preceding cycles. Rates and
    * cycle counts are safe integers; an unsafe resulting frame throws.
    */
   frame(tick: number, sampleRate: number, repetition?: { cycle: number; endTick: number }): number { return (this.frameTimeline ??= new FrameTimeline(this.ppq, this.events)).frame(tick, sampleRate, repetition); }
+
+  /** Quantize the elapsed time from MIDI tick zero at a positive finite target TPS, with halves rounded later. */
+  gameTick(absoluteMidiTick: number, targetTps: number): number {
+    return (this.frameTimeline ??= new FrameTimeline(this.ppq, this.events)).gameTick(absoluteMidiTick, targetTps);
+  }
 }
 export const createTempoMap = (project: Pick<Project, 'tempos' | 'ppq'>): TempoMap => new TempoMap(project.ppq, project.tempos);
 export const tickToSeconds = (tick: number, project: Pick<Project, 'tempos' | 'ppq'>): number => createTempoMap(project).seconds(tick);
 export const secondsToTick = (seconds: number, project: Pick<Project, 'tempos' | 'ppq'>): number => createTempoMap(project).tick(seconds);
-export const snapTick = (tick: number, step: number): number => step > 0 ? Math.max(0, Math.round(tick / step) * step) : Math.max(0, Math.round(tick));
+export function snapTick(tick: number, step: number): number {
+  if (step <= 1) return Math.max(0, Math.round(tick));
+  const index = Math.floor(Math.max(0, tick) / step);
+  const lower = Math.round(index * step);
+  const upper = Math.round((index + 1) * step);
+  return tick - lower < upper - tick ? lower : upper;
+}
 export const formatPosition = (tick: number, project: MeterProject): string => createMeterMap(project).format(tick);

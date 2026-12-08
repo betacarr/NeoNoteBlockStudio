@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -81,7 +82,7 @@ function fixture() {
       activeTempo: createTempoMap(projectRef.current).at(positionRef.current), editorDocumentKey: 0, CommitNumberInput: 'commit-number-marker', setNumberPending: vi.fn(),
       element: (_tag: string, props: unknown) => props,
     };
-    const app = Function(...Object.keys(scope), `${code}\nreturn {togglePlay,changePlaybackMode,previewMixerTrack,previewMixerMaster,commit,undo,redo,changeReference,removeReference,openTiming:timingCommand.timing,bpmInput};`)(...Object.values(scope)) as {
+    const app = appCallback(scope, `${code}\nreturn {togglePlay,changePlaybackMode,previewMixerTrack,previewMixerMaster,commit,undo,redo,changeReference,removeReference,openTiming:timingCommand.timing,bpmInput};`) as {
       togglePlay: () => Promise<void>;
       changePlaybackMode: (value: PlaybackMode) => void;
       previewMixerTrack: (id: string, patch: Partial<Track> | undefined) => void;

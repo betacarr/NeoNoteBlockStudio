@@ -18,15 +18,19 @@ function menuFixture() {
     { label: '设置', command: 'settings' },
     { label: '编辑', items: [{ label: '复制', command: 'copy' }, { label: '删除', command: 'delete' }] },
   ];
-  const hooks: any[] = [], pending: (() => void)[] = [], frames = new Map<number, () => void>();
-  let hook = 0, frame = 0, tree: Tree;
+  const hooks: any[] = [], pending: (() => void)[] = [];
+  let hook = 0, tree: Tree;
   const doc = { activeElement: null as object | null, addEventListener: vi.fn(), removeEventListener: vi.fn() };
   const button = () => { const node = { focus: vi.fn(() => { doc.activeElement = node; }) }; return node; };
   const triggers = menus.map(button), items = menus.map(menu => menu.items?.map(button) ?? []);
+  const open = () => hooks[0]?.index ?? null;
   const root = {
     contains: (node: object | null) => node === root || triggers.includes(node as typeof triggers[number]) || items.some(group => group.includes(node as typeof triggers[number])),
-    querySelectorAll: (selector: string) => selector === '.menu-trigger' ? triggers : hooks[0] === null ? [] : items[hooks[0]].filter((_item, i) => !menus[hooks[0]].items![i].disabled),
-    querySelector: (selector: string) => root.querySelectorAll(selector)[0],
+    querySelectorAll: (selector: string) => {
+      if (selector === '.menu-trigger') return triggers;
+      const index = open();
+      return index === null ? [] : items[index].filter((_item, i) => !menus[index].items![i].disabled);
+    },
   };
   const useState = (initial: unknown) => { const index = hook++; if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial; return [hooks[index], (next: unknown) => { hooks[index] = typeof next === 'function' ? next(hooks[index]) : next; }]; };
   const useRef = (initial: unknown) => { const index = hook++; hooks[index] ??= { current: initial }; return hooks[index]; };
@@ -38,19 +42,19 @@ function menuFixture() {
     }
   };
   const element = (type: unknown, props: any, ...children: any[]): Tree => { if (props?.ref) props.ref.current = root; return { type, props: { ...props, children } }; };
-  const dependencies = { useState, useRef, useEffect, element, document: doc, requestAnimationFrame: (callback: () => void) => { frames.set(++frame, callback); return frame; }, cancelAnimationFrame: (id: number) => frames.delete(id) };
+  const dependencies = { useState, useRef, useEffect, useLayoutEffect: useEffect, element, document: doc };
   const Component = Function(...Object.keys(dependencies), `${component}\nreturn MenuBar;`)(...Object.values(dependencies));
   const onCommand = vi.fn();
   const render = () => { hook = 0; tree = Component({ menus, onCommand }); while (pending.length) pending.shift()!(); return tree; };
   const all = (node: Tree): Tree[] => [node, ...node.props.children.flat(Infinity).filter((child: any) => child && typeof child === 'object').flatMap(all)];
   const buttons = () => all(render()).filter(node => node.type === 'button');
   const openMenu = (index = 0) => { buttons().filter(node => node.props.className?.startsWith('menu-trigger'))[index].props.onClick(); render(); };
-  const flushFrames = () => { const callbacks = [...frames.values()]; frames.clear(); callbacks.forEach(callback => callback()); };
-  const event = (key: string) => ({ key, currentTarget: root, preventDefault: vi.fn(), stopPropagation: vi.fn() });
+  const event = (key: string) => ({ key, target: doc.activeElement, nativeEvent: { isComposing: false }, currentTarget: root, preventDefault: vi.fn(), stopPropagation: vi.fn() });
   const key = (name: string) => { const e = event(name); render().props.onKeyDown(e); render(); return e; };
   const blur = (relatedTarget: object | null) => { render().props.onBlur({ currentTarget: root, relatedTarget }); render(); };
   render();
-  return { render, openMenu, flushFrames, event, key, blur, root, doc, frames, triggers, items, onCommand, buttons, open: () => hooks[0] as number | null };
+  const menu = () => all(render()).find(node => node.props.role === 'menu');
+  return { render, openMenu, menu, key, blur, doc, triggers, items, onCommand, buttons, open };
 }
 
 describe('MenuBar keyboard ownership', () => {
@@ -71,7 +75,7 @@ describe('MenuBar keyboard ownership', () => {
   });
 
   it('closes with Escape, prevents its default, and returns focus to the owning trigger', () => {
-    const state = menuFixture(); state.openMenu(2); state.flushFrames();
+    const state = menuFixture(); state.openMenu(2);
     expect(state.doc.activeElement).toBe(state.items[2][0]);
     const event = state.key('Escape');
     expect(event.stopPropagation).toHaveBeenCalledTimes(1); expect(event.preventDefault).toHaveBeenCalledTimes(1);
@@ -79,14 +83,20 @@ describe('MenuBar keyboard ownership', () => {
   });
 
   it('retains up/down navigation across enabled items and left/right menu navigation', () => {
-    const state = menuFixture(); state.openMenu(); state.flushFrames();
+    const state = menuFixture(); state.openMenu();
+    expect(state.menu()?.props['data-menu-enter']).toBe(true);
     expect(state.doc.activeElement).toBe(state.items[0][0]);
     expect(state.key('ArrowDown').preventDefault).toHaveBeenCalledTimes(1);
     expect(state.doc.activeElement).toBe(state.items[0][2]);
     state.key('ArrowUp'); expect(state.doc.activeElement).toBe(state.items[0][0]);
-    state.key('ArrowRight'); expect(state.open()).toBe(2); state.flushFrames();
+    state.key('ArrowRight'); expect(state.open()).toBe(2);
+    expect(state.menu()?.props['data-menu-enter']).toBeUndefined();
     expect(state.doc.activeElement).toBe(state.items[2][0]);
     state.key('ArrowLeft'); expect(state.open()).toBe(0);
+    state.key('Escape');
+    state.key('ArrowUp');
+    expect(state.doc.activeElement).toBe(state.items[0][2]);
+    expect(state.menu()?.props['data-menu-enter']).toBe(true);
   });
 
   it.each(['Enter', ' '])('retains native %j activation for triggers and menu items', name => {
@@ -98,14 +108,15 @@ describe('MenuBar keyboard ownership', () => {
     expect(state.onCommand).not.toHaveBeenCalled();
     state.buttons().find(node => node.props.children.flat(Infinity).some((child: any) => child?.props?.children.includes('新建')))?.props.onClick();
     expect(state.onCommand).toHaveBeenCalledExactlyOnceWith('new'); expect(state.open()).toBeNull();
+    expect(state.doc.activeElement).toBe(state.triggers[0]);
   });
 
-  it('allows Tab to leave, closes on external blur, and cancels pending focus without stealing it back', () => {
+  it('allows Tab to leave and closes on external blur without stealing focus back', () => {
     const state = menuFixture(); state.openMenu();
     const event = state.key('Tab');
     expect(event.stopPropagation).toHaveBeenCalledTimes(1); expect(event.preventDefault).not.toHaveBeenCalled();
-    const outside = {}; state.doc.activeElement = outside; state.blur(outside); state.flushFrames();
-    expect(state.open()).toBeNull(); expect(state.doc.activeElement).toBe(outside); expect(state.frames.size).toBe(0);
+    const outside = {}; state.doc.activeElement = outside; state.blur(outside);
+    expect(state.open()).toBeNull(); expect(state.doc.activeElement).toBe(outside);
   });
 
   it('keeps the menu open while focus moves between its descendants, including by Tab', () => {

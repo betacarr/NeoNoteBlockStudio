@@ -104,7 +104,7 @@ export function createRegionGestureHarness(options: { locked?: boolean; region?:
   const event = (x: number, pointer = 7, edge: Edge = 'start', extra: Record<string, unknown> = {}) => ({ clientX: x, clientY: 52, pointerId: pointer, button: 0,
     target: { classList: { contains: (name: string) => edge !== null && (name === 'region-resize' || edge === 'start' && name === 'region-resize-start') } },
     currentTarget: target, preventDefault: vi.fn(), stopPropagation: vi.fn(), ...extra });
-  const thumbnail = (value = render()): InertElement => value.props.children.find((child: any) => child?.type === mini);
+  const thumbnail = (value = render()): InertElement => value.props.children.flat().find((child: any) => child?.type === mini);
   render();
   return { project, pattern, region, original, render, event, thumbnail, target, view, document, captures, onSelect, onFocus, onTrimRegion, onRegionChange, onPreviewExtent, onTrackDropPreview, frames, frameCallbacks, scroller, scrollWrites,
     props: () => props, capture: () => [...captures][0] ?? -1,

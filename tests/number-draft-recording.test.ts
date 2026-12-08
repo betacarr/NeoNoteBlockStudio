@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -97,7 +98,7 @@ function fixture(field: 'height' | 'region' | 'delay' = 'height') {
       flushActiveNumberInput: () => input.flush(), previewRecordingProject, recordingProjectsEqual, finishRecordedPress, keysHeld, engine, editorDocumentKey: state.documentKey,
       savedSnapshot, filePath: undefined, setFilePath: vi.fn(), setRecovery: vi.fn(), window, localStorage: { removeItem: vi.fn() }, finishHeld,
       setHasHeldRecording: vi.fn(), positionRef, setPlayhead: (value: number) => { state.playhead = value; } };
-    app = Function(...Object.keys(scope), `${code}\nreturn {commit,commitNoteNumber,commitRegionLength,changeTrackDelay,setNumberPending,finishNumberDraft,save,finishHeld:finishHeld.current};`)(...Object.values(scope)) as AppFunctions;
+    app = appCallback(scope, `${code}\nreturn {commit,commitNoteNumber,commitRegionLength,changeTrackDelay,setNumberPending,finishNumberDraft,save,finishHeld:finishHeld.current};`) as AppFunctions;
     const jsxScope = { ...scope, ...app, firstNote: notes[0], CommitNumberInput: NumberMarker, DelayEditor: NumberMarker, element,
       delayPreviewDuration: { beats: 1, seconds: .5 }, tempoMap: { at: () => ({ bpm: 120 }) }, delayPreviewOrigin: 0 };
     const compiledBinding = field === 'height' ? heightBinding : field === 'region' ? regionBinding : delayBinding;

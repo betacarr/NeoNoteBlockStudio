@@ -7,7 +7,7 @@ export function canEditSelectedNotes(track: Pick<Track, 'locked'> | undefined, p
 }
 
 // Keep these records exhaustive when Note or its MIDI provenance gains a field.
-const noteFields = { id: true, tick: true, duration: true, midi: true, velocity: true, pan: true, detune: true, height: true, instrumentId: true } satisfies Record<Exclude<keyof Note, 'midiSource'>, true>;
+const noteFields = { id: true, tick: true, duration: true, midi: true, velocity: true, pan: true, detune: true, height: true, instrumentId: true, sourceProgram: true } satisfies Record<Exclude<keyof Note, 'midiSource'>, true>;
 const midiFields = { onOrder: true, offOrder: true, releaseVelocity: true, offSourceTrack: true } satisfies Record<keyof NonNullable<Note['midiSource']>, true>;
 const noteKeys = Object.keys(noteFields) as (keyof typeof noteFields)[];
 const midiKeys = Object.keys(midiFields) as (keyof typeof midiFields)[];

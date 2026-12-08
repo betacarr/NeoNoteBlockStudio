@@ -1,0 +1,1 @@
+{"name":"neonbs-mcp","version":"0.1.0","private":true,"type":"module","bin":{"neonbs-mcp":"dist/index.mjs"},"devDependencies":{"@modelcontextprotocol/sdk":"1.32.2"}}

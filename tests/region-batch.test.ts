@@ -13,15 +13,15 @@ function fixture({ shared = false, copy = false } = {}) {
   const first: Pattern = { id: 'pattern-a', name: 'A', length: 1920, notes: [
     { ...newNote(60, 63, 91.5), id: 'note-a', velocity: .73, pan: -.25, detune: 9.125, height: .5, instrumentId: 'harp', midiSource: { onOrder: 7, offOrder: 13, releaseVelocity: 42, offSourceTrack: 4 } },
   ], midiEvents: [
-    { id: 'sysex-a', tick: 30.25, order: 1, sourceTrack: 0, event: { deltaTime: 0, type: 'sysEx', data: [1, 2, 3] } },
+    { id: 'sysex-a', tick: 30, order: 1, sourceTrack: 0, event: { deltaTime: 0, type: 'sysEx', data: [1, 2, 3] } },
     { id: 'cc-a', tick: 240, order: 2, sourceTrack: 0, event: { deltaTime: 0, type: 'controller', channel: 1, controllerType: 64, value: 127, running: true } },
   ] };
   const second: Pattern = { id: 'pattern-b', name: 'B', length: 960, notes: [{ ...newNote(0, 70, 0), id: 'note-b', velocity: .42, midiSource: { onOrder: 8, offOrder: 14, releaseVelocity: 57, offSourceTrack: 0 } }] };
   const orphan: Pattern = { id: 'old-orphan', name: 'Historical orphan', length: 1, notes: [{ ...newNote(0, 50, 0), id: 'orphan-note' }] };
   project.patterns = [first, second, orphan];
   project.regions = [
-    { id: 'region-a', trackId: 'track-0', patternId: first.id, start: 120.25, length: 480.5, offset: 30.25, loop: true },
-    { id: 'region-b', trackId: 'track-1', patternId: shared ? first.id : second.id, start: 960.75, length: 240.25, offset: 0, loop: false },
+    { id: 'region-a', trackId: 'track-0', patternId: first.id, start: 120, length: 481, offset: 30, loop: true },
+    { id: 'region-b', trackId: 'track-1', patternId: shared ? first.id : second.id, start: 961, length: 240, offset: 0, loop: false },
   ];
   if (copy) project.regions.push({ ...project.regions[0], id: 'unselected-copy', start: 3000 });
   project.assets = [{ id: 'original-midi', name: 'source.mid', mime: 'audio/midi', data: 'AQIDBA==' }];
@@ -29,20 +29,28 @@ function fixture({ shared = false, copy = false } = {}) {
     conductor: [{ id: 'conductor-text', tick: 0, order: 1, event: { deltaTime: 0, type: 'text', text: 'Retain original conductor' } }] };
   return { project, first, second, orphan, ids: new Set(['region-a', 'region-b']), order: project.tracks.map(track => track.id) };
 }
-const moveChanges = (): RegionMove[] => [{ id: 'region-a', start: 600, trackId: 'track-2' }, { id: 'region-b', start: 1440.5, trackId: 'track-3' }];
+const moveChanges = (): RegionMove[] => [{ id: 'region-a', start: 600, trackId: 'track-2' }, { id: 'region-b', start: 1441, trackId: 'track-3' }];
 afterEach(() => vi.restoreAllMocks());
 
 describe('group movement planning', () => {
-  it('uses visible row positions and one fractional time delta, returning original project region order', () => {
+  it('rejects an audio destination for any member in preview and on commit', () => {
+    const { project, ids, order } = fixture();
+    project.tracks[3].kind = 'audio';
+    const before = structuredClone(project);
+    expect(planRegionGroupMove(project, ids, 'region-a', 'track-2', 600, order).ok).toBe(false);
+    expect(applyRegionGroupMove(project, moveChanges())).toBe(false);
+    expect(project).toEqual(before);
+  });
+  it('uses visible row positions and one rounded time delta, returning original project region order', () => {
     const test = fixture(); test.project.regions[1].trackId = 'track-2'; const before = structuredClone(test.project);
     expect(planRegionGroupMove(test.project, new Set(['region-b', 'region-a']), 'region-a', 'track-2', 137.375, ['track-0', 'track-2', 'track-4'])).toEqual({
-      ok: true, deltaTick: 17.125, trackDelta: 1, changes: [{ id: 'region-a', start: 137.375, trackId: 'track-2' }, { id: 'region-b', start: 977.875, trackId: 'track-4' }],
+      ok: true, deltaTick: 17, trackDelta: 1, changes: [{ id: 'region-a', start: 137, trackId: 'track-2' }, { id: 'region-b', start: 978, trackId: 'track-4' }],
     }); expect(test.project).toEqual(before);
   });
 
   it.each([
-    [-1000, -120.25, [0, 840.5]],
-    [1e12, 999999999039.25, [999999999159.5, 1e12]],
+    [-1000, -120, [0, 841]],
+    [1e12, 999999999039, [999999999159, 1e12]],
   ] as const)('clamps the whole time delta for requested anchor %s, without squeezing spacing', (requested, deltaTick, starts) => {
     const { project, ids, order } = fixture(), plan = planRegionGroupMove(project, ids, 'region-a', 'track-0', requested, order);
     expect(plan).toEqual({ ok: true, deltaTick, trackDelta: 0, changes: [{ id: 'region-a', start: starts[0], trackId: 'track-0' }, { id: 'region-b', start: starts[1], trackId: 'track-1' }] });
@@ -86,8 +94,8 @@ describe('atomic group mutations', () => {
 
   it('retains original NoteOff routes and shared sources for same-track movement', () => {
     const { project, first, second } = fixture({ copy: true }), expected = structuredClone(project);
-    expected.regions[0].start = 240.75; expected.regions[1].start = 1081.25;
-    expect(applyRegionGroupMove(project, [{ id: 'region-a', start: 240.75, trackId: 'track-0' }, { id: 'region-b', start: 1081.25, trackId: 'track-1' }])).toBe(true);
+    expected.regions[0].start = 241; expected.regions[1].start = 1082;
+    expect(applyRegionGroupMove(project, [{ id: 'region-a', start: 241, trackId: 'track-0' }, { id: 'region-b', start: 1082, trackId: 'track-1' }])).toBe(true);
     expect(project).toEqual(expected); expect(project.patterns[0]).toBe(first); expect(project.patterns[1]).toBe(second);
   });
 
@@ -128,7 +136,7 @@ describe('atomic group mutations', () => {
   it('copies the whole span with one delta, independent IDs, deep MIDI and complete per-region properties', () => {
     const { project, ids, first } = fixture({ shared: true }), before = structuredClone(project), copied = duplicateRegionGroup(project, new Set([...ids].reverse()))!;
     expect(copied.map(region => [region.trackId, region.start, region.offset, region.length, region.loop])).toEqual([
-      ['track-0', 1201, 30.25, 480.5, true], ['track-1', 2041.5, 0, 240.25, false],
+      ['track-0', 1201, 30, 481, true], ['track-1', 2042, 0, 240, false],
     ]);
     expect(project.regions.slice(0, 2)).toEqual(before.regions); expect(project.patterns.slice(0, 3)).toEqual(before.patterns);
     const clones = copied.map(region => project.patterns.find(pattern => pattern.id === region.patternId)!);

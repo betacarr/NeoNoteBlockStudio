@@ -1,4 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session, utilityProcess, shell } from 'electron';
+import { RecentProjects } from './recent-projects';
+import { COMMUNITY_LINKS, QQ_GROUP } from '../src/core/community';
+import { app, BrowserWindow, clipboard, screen, dialog, ipcMain, Menu, net, protocol, session, utilityProcess, shell } from 'electron';
 import { readFile, writeFile, mkdir, readdir, stat, rename, copyFile, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -6,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { release as osRelease } from 'node:os';
 import { unzipSync } from 'fflate';
 import type { JavaDecoder, NativeRenderRequest, SampleLibrary } from '../src/core/types';
@@ -18,6 +21,7 @@ import { registerAudioModelDownloads } from './audio-model-download';
 import { AudioAssetStore } from './audio-asset-store';
 import { validateAudioFileAsset } from '../src/core/audio-assist';
 import type { AudioFileAsset } from '../src/core/types';
+import { registerAgent } from './agent-ipc';
 import { applicationProfile } from './app-profile';
 import { applicationMenu } from './menu';
 import { APP_NAME } from '../src/core/app-identity';
@@ -36,23 +40,32 @@ if (!primaryInstance) app.quit();
 const diagnostics = primaryInstance ? new FileDiagnostics(path.join(app.getPath('userData'), 'logs'), {
   privateValues: [app.getPath('home'), app.getPath('userData'), appRoot, app.getPath('exe')],
 }) : undefined;
+let agent: ReturnType<typeof registerAgent> | undefined;
 diagnostics?.log({ level: 'info', event: 'app.started', fields: { version: app.getVersion(), platform: process.platform, arch: process.arch, packaged: app.isPackaged } });
 if (primaryInstance) {
   process.on('uncaughtExceptionMonitor', (error, origin) => diagnostics?.emergency({ level: 'error', event: 'app.fatal', fields: { error, origin } }));
   process.on('warning', error => diagnostics?.log({ level: 'warning', event: 'app.warning', fields: { error } }));
   app.on('child-process-gone', (_event, details) => diagnostics?.log({ level: details.reason === 'clean-exit' || details.reason === 'killed' ? 'info' : 'error', event: 'worker.gone', fields: { reason: details.reason, processType: details.type, exitCode: details.exitCode } }));
-  let quitFlushed = false;
-  app.on('will-quit', event => {
-    if (quitFlushed || !diagnostics) return;
-    event.preventDefault(); quitFlushed = true;
-    diagnostics.log({ level: 'info', event: 'app.quit' });
-    void Promise.race([diagnostics.flush(), new Promise(resolve => setTimeout(resolve, 1000))]).finally(() => app.quit());
+  let cleanupStarted = false, cleanupFinished = false;
+  app.on('will-quit', async event => {
+    if (cleanupFinished) return;
+    event.preventDefault();
+    if (cleanupStarted) return;
+    cleanupStarted = true;
+    diagnostics?.log({ level: 'info', event: 'app.quit' });
+    await Promise.race([
+      Promise.allSettled([agent?.setEnabled(false), diagnostics?.flush()]),
+      delay(5000, undefined, { ref: false }),
+    ]);
+    cleanupFinished = true;
+    app.quit();
   });
 }
 const permittedFiles = new Set<string>(), permittedRoots = new Set<string>(), permittedLibraries = new Set<string>();
 const permittedDecoders = new Set<string>();
 const executeFile = promisify(execFile);
 let window: BrowserWindow | undefined;
+let launcherSize: number[] | undefined;
 const audioAssets = new AudioAssetStore();
 const audioInputs = new Map<string, { owner: number; path: string; name: string; size: number }>();
 let rendererReady = false, flushingOpenFiles = false;
@@ -71,6 +84,15 @@ function projectIdFromContainer(bytes: Uint8Array): string | undefined {
   if (!files['project.json']) return undefined;
   const id = JSON.parse(new TextDecoder().decode(files['project.json'])).id;
   return typeof id === 'string' ? id : undefined;
+}
+
+async function readProjectFile(filename: string) {
+  if (typeof filename !== 'string' || !path.isAbsolute(filename) || !/\.(nbsx|mid|midi|nbs|flp)$/i.test(filename)) throw new Error('拖入的工程文件无效。');
+  const details = await stat(filename);
+  if (!details.isFile() || details.size > 256 * 1024 * 1024) throw new Error('请选择有效工程文件，单文件最多 256 MB。');
+  const bytes = new Uint8Array(await readFile(filename));
+  if (/\.nbsx$/i.test(filename)) await audioAssets.registerProject(window!.webContents.id, filename, bytes);
+  permittedFiles.add(filename); return { path: filename, name: path.basename(filename), bytes };
 }
 
 function queueOpenFile(filename: string) {
@@ -114,10 +136,8 @@ async function flushOpenFiles() {
     while (rendererReady && window && pendingOpenFiles.length) {
       const filename = pendingOpenFiles.shift()!;
       try {
-        const details = await stat(filename); if (!details.isFile() || details.size > 256 * 1024 * 1024) throw new Error('文件类型或大小不支持。');
-        const bytes = new Uint8Array(await readFile(filename)); permittedFiles.add(filename);
-        if (/\.nbsx$/i.test(filename)) await audioAssets.registerProject(window.webContents.id, filename, bytes);
-        window.webContents.send('file:open-request', { path: filename, name: path.basename(filename), bytes });
+        const file = await readProjectFile(filename);
+        window?.webContents.send('file:open-request', file);
       } catch (error) { dialog.showErrorBox('无法打开工程', `${filename}\n${String(error)}`); }
     }
   } finally { flushingOpenFiles = false; }
@@ -129,9 +149,9 @@ if (primaryInstance) {
   app.on('before-quit', event => { if (dirtyProject && window) { event.preventDefault(); requestProjectClose(true); } });
 }
 
-async function atomicWrite(filename: string, bytes: Uint8Array) {
+async function atomicWrite(filename: string, bytes: Uint8Array, check=()=>{}) {
   const temporary = `${filename}.nbsx-write-${randomUUID()}`;
-  try { await writeFile(temporary, bytes, { flag: 'wx' }); await rename(temporary, filename); }
+  try { await writeFile(temporary, bytes, { flag: 'wx' }); check(); await rename(temporary, filename); }
   catch (error) { await unlink(temporary).catch(() => {}); throw error; }
 }
 function handle(channel: string, callback: (...args: any[]) => Promise<unknown>) {
@@ -264,7 +284,19 @@ async function loadMinecraft(root: string, index: string, version: string): Prom
   return { root, version: client.release.id, instanceVersion: version, assetIndex: index, clientSha1: client.hash, resourceIndexSha1, warnings, decoderKind, soundEvents, javaDecoder, attenuationModel,
     profileId: `java-${client.release.id}`, samples, nativeLibrary, nativeDecoder };
 }
+async function writeStudioFile(target:string,bytes:Uint8Array,check=()=>{}) {
+    if (/\.nbsx$/i.test(target) && await exists(target)) {
+      const backupRoot = path.join(app.getPath('userData'), 'backups'); await mkdir(backupRoot, { recursive: true });
+      await copyFile(target, path.join(backupRoot, `${Date.now()}-${safeName(path.basename(target))}`));
+      const backups = (await childNames(backupRoot, false)).sort().reverse();
+      for (const old of backups.slice(30)) await unlink(path.join(backupRoot, old));
+    }
+    if (/\.nbsx$/i.test(target)) await audioAssets.prepareProjectSave(window!.webContents.id, target, bytes);
+    check(); await atomicWrite(target, bytes,check);
+    if (/\.nbsx$/i.test(target)) await audioAssets.registerProject(window!.webContents.id, target, bytes);
+}
 function setupHandlers() {
+  agent=registerAgent({profile:app.getPath('userData'),window:()=>window,files:permittedFiles,handle,save:writeStudioFile,sidecar:(file,bytes)=>audioAssets.prepareProjectSave(window!.webContents.id,file,bytes),registerSaved:(file,bytes)=>audioAssets.registerProject(window!.webContents.id,file,bytes)});
   handle('diagnostics:record', async input => {
     const value = normalizeDiagnostic(input);
     const stored = !!value && RENDERER_DIAGNOSTIC_EVENTS.has(value.event) && !!diagnostics?.log(value);
@@ -286,20 +318,47 @@ function setupHandlers() {
     const extensions = kind === 'project' ? ['nbsx', 'mid', 'midi', 'nbs', 'flp'] : ['wav', 'ogg', 'mp3', 'flac'];
     const result = await dialog.showOpenDialog(window!, { title: kind === 'project' ? '打开工程或导入 MIDI / NBS / FLP' : '选择声音文件', properties: ['openFile'], filters: [{ name: '支持的文件', extensions }] });
     if (result.canceled) return null;
-    const filename = result.filePaths[0], details = await stat(filename);
+    const filename = result.filePaths[0];
+    if (kind === 'project') return readProjectFile(filename);
+    const details = await stat(filename);
     if (details.size > 256 * 1024 * 1024) throw new Error('文件大于 256 MB。');
     const bytes = new Uint8Array(await readFile(filename));
-    if (kind === 'project' && /\.nbsx$/i.test(filename)) await audioAssets.registerProject(window!.webContents.id, filename, bytes);
     permittedFiles.add(filename); return { path: filename, name: path.basename(filename), bytes };
   });
-  handle('file:open-dropped-project', async (filename: string) => {
-    if (typeof filename !== 'string' || !path.isAbsolute(filename) || !/\.(nbsx|mid|midi|nbs|flp)$/i.test(filename)) throw new Error('拖入的工程文件无效。');
-    const details = await stat(filename);
-    if (!details.isFile() || details.size > 256 * 1024 * 1024) throw new Error('请选择有效工程文件，单文件最多 256 MB。');
-    const bytes = new Uint8Array(await readFile(filename));
-    if (/\.nbsx$/i.test(filename)) await audioAssets.registerProject(window!.webContents.id, filename, bytes);
-    permittedFiles.add(filename); return { path: filename, name: path.basename(filename), bytes };
+  const recents = new RecentProjects(path.join(app.getPath('userData'), 'recent-projects.json'));
+  handle('community:copy-number', async () => { clipboard.writeText(QQ_GROUP); });
+  handle('workspace:copy-agent-target', async (text: unknown) => {
+    if (typeof text !== 'string' || text.length > 65536 || !text.startsWith('【Agent 编辑位置 · '))
+      throw new Error('无效的 Agent 编辑位置');
+    clipboard.writeText(text);
   });
+  handle('workspace:entered', async () => {
+    if (!window || !launcherSize) return;
+    const bounds = window.getBounds();
+    const expand = !window.isMaximized() && !window.isFullScreen() && bounds.width === launcherSize[0] && bounds.height === launcherSize[1];
+    launcherSize = undefined;
+    window.setMinimumSize(1050, 720);
+    if (expand) {
+      const area = screen.getDisplayMatching(bounds).workArea;
+      const width = Math.min(1600, area.width), height = Math.min(1000, area.height);
+      window.setBounds({ x: area.x + Math.round((area.width - width) / 2), y: area.y + Math.round((area.height - height) / 2), width, height });
+    }
+  });
+  handle('recent:list', () => recents.list());
+  handle('recent:remember', async (filename: string) => {
+    if (!permittedFiles.has(filename)) throw new Error('未打开此工程。');
+    return recents.update(filename, true);
+  });
+  handle('recent:forget', filename => recents.update(filename, false));
+  handle('recent:open', async (filename: string) => {
+    if (!(await recents.list()).some(entry => entry.path === filename)) throw new Error('此工程已从最近列表移除。');
+    try { return await readProjectFile(filename); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('找不到工程文件，请从磁盘重新选择，或从最近列表移除。');
+      throw error;
+    }
+  });
+  handle('file:open-dropped-project', readProjectFile);
   handle('audio-assist:choose-input', async () => {
     const owner = window!.webContents.id;
     const result = await dialog.showOpenDialog(window!, { title: '选择待分析的完整音频', properties: ['openFile'], filters: [{ name: '音频', extensions: ['wav', 'flac', 'ogg', 'mp3', 'm4a', 'aac'] }] });
@@ -331,15 +390,7 @@ function setupHandlers() {
       const result = await dialog.showSaveDialog(window!, { defaultPath: safeName(name), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
       if (result.canceled || !result.filePath) return null; target = result.filePath; permittedFiles.add(target);
     }
-    if (target.endsWith('.nbsx') && await exists(target)) {
-      const backupRoot = path.join(app.getPath('userData'), 'backups'); await mkdir(backupRoot, { recursive: true });
-      await copyFile(target, path.join(backupRoot, `${Date.now()}-${safeName(path.basename(target))}`));
-      const backups = (await childNames(backupRoot, false)).sort().reverse();
-      for (const old of backups.slice(30)) await unlink(path.join(backupRoot, old));
-    }
-    if (/\.nbsx$/i.test(target)) await audioAssets.prepareProjectSave(window!.webContents.id, target, bytes);
-    await atomicWrite(target, bytes);
-    if (/\.nbsx$/i.test(target)) await audioAssets.registerProject(window!.webContents.id, target, bytes);
+    await writeStudioFile(target,bytes);
     return target;
   });
   handle('minecraft:discover', discoverMinecraft);
@@ -438,9 +489,17 @@ async function openLogsFolder() {
 }
 function createWindow() {
   dirtyProject = false; rendererReady = false;
-  window = new BrowserWindow({ width: 1600, height: 1000, minWidth: 1050, minHeight: 720, backgroundColor: '#232426', title: APP_NAME, show: false,
+  const launcher = pendingOpenFiles.length === 0;
+  window = new BrowserWindow({ width: launcher ? 1020 : 1600, height: launcher ? 680 : 1000, minWidth: launcher ? 720 : 1050, minHeight: launcher ? 480 : 720, backgroundColor: '#181818', title: APP_NAME, show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('did-start-loading', () => { void agent?.setEnabled(false); });
+  launcherSize = launcher ? window.getSize() : undefined;
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (url === COMMUNITY_LINKS.repository || url === COMMUNITY_LINKS.qq) {
+      void shell.openExternal(url).catch(() => dialog.showErrorBox('无法打开链接', url));
+    }
+    return { action: 'deny' };
+  });
   window.webContents.on('did-finish-load', () => diagnostics?.log({ level: 'info', event: 'window.loaded' }));
   window.webContents.on('did-fail-load', (_event, errorCode, description, _url, isMainFrame) => {
     if (isMainFrame) diagnostics?.log({ level: 'error', event: 'window.load_failed', fields: { errorCode, error: description } });
@@ -451,13 +510,14 @@ function createWindow() {
   });
   const audioOwner = window.webContents.id;
   window.webContents.once('destroyed', () => { audioAssets.clearOwner(audioOwner); for (const [handle, input] of audioInputs) if (input.owner === audioOwner) audioInputs.delete(handle); });
-  window.on('closed', () => { rendererReady = false; window = undefined; });
+  window.on('closed', () => { void agent?.setEnabled(false); rendererReady = false; window = undefined; });
   window.on('close', event => {
     if (!dirtyProject) return;
     event.preventDefault();
     requestProjectClose(false);
   });
   window.webContents.on('will-navigate', (event, url) => { if (url !== window!.webContents.getURL()) event.preventDefault(); });
+  if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
   window.once('ready-to-show', () => window?.show());
   const devUrl = !app.isPackaged && process.env.NBSX_DEV_URL;
   if (devUrl && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(devUrl)) void window.loadURL(devUrl);

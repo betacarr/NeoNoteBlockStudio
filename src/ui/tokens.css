@@ -1,0 +1,82 @@
+:root {
+  /* L0 深邃实色画布（Apple Pro 高对比基底，纯中性零偏色） */
+  --bg-canvas: #060608;
+  --bg-well: #0c0d10;
+
+  /* L1 高对比轻玻璃岛 / L2 通透强玻璃浮层 */
+  --glass-island: rgba(25, 26, 30, 0.82);
+  --glass-bar: rgba(20, 21, 25, 0.88);
+  --glass-float: rgba(31, 32, 38, 0.88);
+  --glass-control: rgba(255, 255, 255, 0.065);
+  --glass-control-hover: rgba(255, 255, 255, 0.12);
+  --glass-active: rgba(255, 255, 255, 0.16);
+  --glass-blur-panel: 22px;
+  --glass-blur-float: 32px;
+
+  /* 锐利细边与顶部镜面微高光 */
+  --border-subtle: rgba(255, 255, 255, 0.095);
+  --border-strong: rgba(255, 255, 255, 0.20);
+  --glass-highlight: rgba(255, 255, 255, 0.15);
+
+  /* 文本层级（高对比纯中性） */
+  --fg-primary: #f7f7f9;
+  --fg-secondary: #9d9fa8;
+  --fg-muted: #646771;
+
+  /* 主强调（纯白高对比，零绿偏、零蓝偏） */
+  --accent: #f6f7f9;
+  --accent-fg: #08090b;
+  --accent-soft: rgba(255, 255, 255, 0.16);
+  --accent-border: rgba(255, 255, 255, 0.38);
+  --focus-ring: rgba(255, 255, 255, 0.42);
+
+  /* 同心大圆角 + 紧凑间距 + 精准时间轴微圆角 */
+  --radius-island: 20px;
+  --radius-card: 14px;
+  --radius-control: 12px;
+  --radius-pill: 9999px;
+  --radius-clip: 4px;
+  --radius-note: 2px;
+  --workspace-gap: 6px;
+
+  /* 语义状态（克制不刺眼） */
+  --state-danger: #e05a54;
+  --state-warning: #d4b06a;
+  --state-mute-bg: rgba(224, 90, 84, 0.20);
+  --state-mute-border: rgba(224, 90, 84, 0.48);
+  --state-mute-fg: #f5aba7;
+  --state-solo-bg: #f6f7f9;
+  --state-solo-fg: #08090b;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-island: var(--bg-well);
+    --glass-bar: var(--bg-well);
+    --glass-float: var(--bg-well);
+    --glass-blur-panel: 0px;
+    --glass-blur-float: 0px;
+    --border-subtle: var(--fg-muted);
+  }
+}
+@media (forced-colors: active) {
+  :root {
+    --bg-canvas: Canvas;
+    --bg-well: Canvas;
+    --glass-island: Canvas;
+    --glass-bar: Canvas;
+    --glass-float: Canvas;
+    --glass-blur-panel: 0px;
+    --glass-blur-float: 0px;
+    --fg-primary: CanvasText;
+    --fg-secondary: CanvasText;
+    --fg-muted: GrayText;
+    --accent: Highlight;
+    --accent-fg: HighlightText;
+    --border-subtle: ButtonText;
+    --border-strong: ButtonText;
+    --focus-ring: Highlight;
+  }
+}
+
+/* Safe range of the physical LED meter only. */
+.mixer-meter { --meter-safe: #5cb280; }

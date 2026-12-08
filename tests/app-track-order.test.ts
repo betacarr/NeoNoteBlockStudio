@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -81,7 +82,7 @@ function fixture(project = projectFixture()) {
       setSelectedNotes: set('selectedNotes'), setFocus: set('focus'), setInstrumentFilter: set('instrumentFilter'), setDirty: set('dirty'), setRevision: set('revision'), setMessage: set('message'), setHasNumberDraft: set('hasNumberDraft'), setEditorDocumentKey: set('editorDocumentKey'),
       flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setPianoViewRequest: vi.fn(), library: undefined, setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(), window: {},
     };
-    const api = Function(...Object.keys(scope), `${callbacks}\nreturn {addTrack,moveCurrentTrack,trackControlState,selectRegionGroup,selectTrack,filterInstruments,selectionSnapshot,commit,setNumberPending,commitNoteNumber,undo,redo,adopt};`)(...Object.values(scope)) as Api;
+    const api = appCallback(scope, `${callbacks}\nreturn {addTrack,moveCurrentTrack,trackControlState,selectRegionGroup,selectTrack,filterInstruments,selectionSnapshot,commit,setNumberPending,commitNoteNumber,undo,redo,adopt};`) as Api;
     const ui = { ...scope, ...api, bindings: {}, trackManagement: api.trackControlState(project, state.selectedTrack, state.instrumentFilter), element: (_type: unknown, props: unknown) => ({ props }) };
     api.menu = () => Function(...Object.keys(ui), trackMenu)(...Object.values(ui)); api.control = name => Function(...Object.keys(ui), controls[name])(...Object.values(ui));
     return api;

@@ -3,7 +3,7 @@ import { clamp } from '../core/project';
 
 type EditorPanel = 'arrangement' | 'piano';
 interface Props { arrangement: ReactNode; piano: ReactNode; minimumTop?: number; minimumBottom?: number; activePanel?: EditorPanel; onActivePanel?: (panel: EditorPanel) => void; }
-const HANDLE = 9, DEFAULT_RATIO = .4, STORAGE_KEY = 'nbsx-editor-split';
+const HANDLE = 6, DEFAULT_RATIO = .4, STORAGE_KEY = 'nbsx-editor-split';
 const readRatio = () => {
   try { const value = Number(localStorage.getItem(STORAGE_KEY)); return value > 0 && value < 1 ? value : DEFAULT_RATIO; }
   catch { return DEFAULT_RATIO; }

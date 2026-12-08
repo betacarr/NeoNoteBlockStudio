@@ -1,3 +1,4 @@
+import { canvasTokens } from '../src/ui/canvas-tokens';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
@@ -82,7 +83,7 @@ function arrangementFixture(project = arrangementProject(), initialProps: Partia
     const result = regionPreviewGeometry(...args); geometryCalls.push({ pattern: args[0] as Project['patterns'][number], index: args[3], result }); return result;
   };
   const decoration = () => null;
-  const dependencies = { useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderArrangementElement: element, ArrangementNoteCache: ObservedCache,
+  const dependencies = { canvasTokens, useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderArrangementElement: element, ArrangementNoteCache: ObservedCache,
     playbackEndTick, filterTracks, inspectTrackDelete, trackDeleteScope, regionPreviewGeometry: measuredGeometry, regionDragPreview, arrangementTrackAt, ArrangementGroupGesture, captureEditorPointer, startHorizontalEdgeScroll, startVerticalEdgeScroll, ResizeObserver: ResizeObserverStub,
     window: view, LockSimple: decoration, Plus: decoration, InstrumentBlock: decoration, ReferenceHeader: decoration, ReferenceLane: decoration,
     requestAnimationFrame: view.requestAnimationFrame, cancelAnimationFrame: view.cancelAnimationFrame };
@@ -196,6 +197,25 @@ describe('Arrangement cycle range and drop routing callbacks', () => {
 });
 
 describe('Arrangement actual thumbnail components and current-source cache (no physical input)', () => {
+  it('prepaints in the scroll direction and reuses bounded tiles between boundaries', () => {
+    const project = arrangementProject();
+    project.regions = [{ ...project.regions[0], length: 960000, loop: true }];
+    const state = arrangementFixture(project);
+    const offsets = () => state.elements().filter(node => node.props.className === 'region-notes').map(node => node.props.style.left);
+    expect(offsets()).toEqual([0, 900]);
+    state.scroll(100);
+    expect(offsets()).toEqual([0, 900, 1800]);
+    const draws = state.geometryCalls.length;
+    state.scroll(200);
+    state.resizeCanvases();
+    expect(state.geometryCalls).toHaveLength(draws);
+    state.scroll(5000);
+    expect(offsets()).toEqual([4500, 5400, 6300]);
+    state.scroll(3400);
+    expect(offsets()).toEqual([1800, 2700, 3600, 4500]);
+    expect(state.createdIndexes).toHaveLength(1);
+  });
+
   it('shares one lazy source index between two visible copies and redraws without rebuilding for scroll, zoom or resize', () => {
     const state = arrangementFixture(), initial = state.createdIndexes[0].index;
     expect(state.createdIndexes).toHaveLength(1); expect(state.activeCanvasObservers()).toBe(2);
@@ -403,6 +423,37 @@ describe('Arrangement instrument view filter and local selection visibility (ine
     state.update({ selectedTrack: 'track-8' }); expect(state.verticalWrites).toHaveLength(writes);
     state.update({ selectedTrack: 'track-0' }); expect(state.scrollElement().scrollTop).toBe(0); expect(state.scrollElement().scrollLeft).toBe(120);
   });
+
+  it.each([{ title: '静音', field: 'muted' }, { title: '独奏', field: 'solo' }] as const)(
+    'preserves vertical scrolling when toggling $title on a track below the selected lane', ({ title, field }) => {
+      const project = manyTracks();
+      const targetIndex = project.tracks.length - 1, target = project.tracks[targetIndex];
+      const state = arrangementFixture(project);
+      const changeTrack = vi.fn<ArrangementProps['onTrackChange']>((id, patch) => {
+        const current = state.props().project;
+        state.update({ project: { ...current, tracks: current.tracks.map(track => track.id === id ? { ...track, ...patch } : track) } });
+      });
+      state.update({ onTrackChange: changeTrack });
+      state.scroll(120, 316);
+      const control = () => state.elements().filter(node => node.props.title === title)[targetIndex];
+      const writes = state.verticalWrites.length;
+
+      control().props.onClick({ stopPropagation: vi.fn() });
+
+      expect(changeTrack).toHaveBeenCalledExactlyOnceWith(target.id, { [field]: true });
+      expect(control().props['aria-pressed']).toBe(true);
+      expect(state.props().selectedTrack).toBe(project.tracks[0].id);
+      expect(state.props().onTrack).not.toHaveBeenCalled();
+      expect(state.verticalWrites).toHaveLength(writes);
+      expect(state.scrollElement().scrollTop).toBe(316);
+      expect(state.elements().find(node => node.props.className === 'track-header-list')!.dom.scrollTop).toBe(316);
+      expect(state.regions().find(row => row.track.id === target.id)!.visibleLane).toBe(true);
+
+      const current = state.props().project;
+      state.update({ project: { ...current, tracks: [current.tracks[0], ...current.tracks.slice(1).reverse()] } });
+      expect(state.scrollElement().scrollTop).toBe(0);
+    },
+  );
 
   it('uses filtered row positions plus reference/ruler heights rather than original track indices', () => {
     const project = manyTracks(); project.assets.push({ id: 'reference', name: 'Guide', mime: 'audio/wav' }); project.reference = { assetId: 'reference', startTick: 0, gain: 1 };

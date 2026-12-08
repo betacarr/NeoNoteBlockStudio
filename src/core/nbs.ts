@@ -265,6 +265,8 @@ export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: 
   const tempo = Math.round(ticksPerSecond * 100) / 100;
   const plan = renderNoteEvents(project);
   const diagnostics: Diagnostic[] = [...plan.diagnostics];
+  if(project.audio.previewBackend||project.tracks.some(t=>t.monitor))diagnostics.push({severity:'info',code:'nbs-monitor',message:'NBS 使用游戏音色。工程监听音源及 GM 预设保存在 NBSX 中。'});
+  if (project.markers?.length || project.sections?.length || project.regions.some(r=>r.name||r.color)) diagnostics.push({severity:'warning',code:'nbs-arrangement',message:'NBS 无法保存定位标记、曲式区段以及片段名称和颜色。'});
   const notes = plan.notes;
   const position = musical ? musicalNotePositions(project, grid) : undefined;
   const sourceTempos = musical ? sortedTempos(project.tempos).filter((event, index, all) => !index || event.bpm !== all[index - 1].bpm) : [];

@@ -10,7 +10,8 @@ export function createAuditionProject(source: Project, track: Track, midi: numbe
   preview.instruments = source.instruments; preview.assets = source.assets;
   preview.drumPresets = source.drumPresets;
   preview.tempos = [{ tick: 0, bpm: active.bpm }, ...timing.events.filter(event => event.tick > start).map(event => ({ tick: event.tick - start, bpm: event.bpm }))];
-  Object.assign(preview.tracks[0], { instrumentId: note?.instrumentId ?? track.instrumentId, volume: track.volume, pan: track.pan,
+  preview.regions[0].trackId=track.id;
+  Object.assign(preview.tracks[0], { id:track.id, monitor:track.monitor, midiChannel:track.midiChannel, sourceProgram:track.sourceProgram, instrumentId: note?.instrumentId ?? track.instrumentId, volume: track.volume, pan: track.pan,
     ...(track.delay ? { delay: structuredClone(track.delay) } : {}), ...(track.drumPresetId ? { drumPresetId: track.drumPresetId } : {}) });
   const trigger = { ...newNote(0, midi, Math.max(1, source.ppq * 4 / noteLength)), ...note, id: uid(), tick: 0, midi };
   preview.patterns[0].notes = [trigger];

@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -108,7 +109,7 @@ function appFixture() {
       engine, setMessage, finishHeld, playbackMode: 'realtime', stop: vi.fn(), setProject: vi.fn(), setDirty: (value: boolean) => { state.dirty = value; }, setRevision: vi.fn(), restoreSelection: vi.fn(),
       flushActiveNumberInput: () => flush(), selectionSnapshot: (value = projectRef.current) => normalizeEditorSelection(value, { trackId: track.id, regionId: region.id, noteIds: [...selectedNotes], focus: 'piano' }),
       firstNote: pattern.notes.find(note => selectedNotes.has(note.id)), CommitRangeInput: 'actual-range-marker', element };
-    const app = Function(...Object.keys(scope), appCode + '\nreturn {commit,editNotes,updateNotes,commitNoteNumber,previewNoteRange,updateRealtimeProject,finishNumberDraft,undo,redo};')(...Object.values(scope));
+    const app = appCallback(scope, appCode + '\nreturn {commit,editNotes,updateNotes,commitNoteNumber,previewNoteRange,updateRealtimeProject,finishNumberDraft,undo,redo};');
     return { ...app, input: (field: 'velocity' | 'pan'): CommitRangeInputProps => Function(...Object.keys(scope), ...Object.keys(app), bindings[field])(...Object.values(scope), ...Object.values(app)) };
   }
   return { initial, projectRef, numberEditOwner, noteRangePreview, liveNumberContext, numberDrafts, history, future, state, engine, setMessage, functions,

@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { strFromU8, unzipSync } from 'fflate';
+import { _electron as electron } from 'playwright';
+
+const base = path.resolve('.local/cycle-smoke');
+await mkdir(base, { recursive: true });
+const profile = await mkdtemp(path.join(base, 'run-'));
+const env = { ...process.env, NBSX_TEST_USER_DATA: profile };
+delete env.ELECTRON_RUN_AS_NODE;
+delete env.NBSX_DEV_URL;
+const app = await electron.launch({ args: ['.', '--mute-audio', '--user-data-dir=' + profile], env });
+try {
+  const page = await app.firstWindow(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.setDefaultTimeout(5000);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const menu = name => page.getByRole('menuitem', { name, exact: true });
+  const range = page.getByTestId('arrangement-cycle-range');
+  const loop = button('循环播放工程');
+  const clear = button('清除循环范围');
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    win.unmaximize();
+    win.setContentSize(1000, 740);
+  });
+  await button('新建工程').click();
+  const ruler = await page.locator('.arrangement-ruler').boundingBox();
+  await page.mouse.move(ruler.x + 17, ruler.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(ruler.x + 51, ruler.y + 4, { steps: 5 });
+  await page.mouse.up();
+  await clear.waitFor();
+  const end = await range.evaluate(el => parseFloat(el.style.left) + parseFloat(el.style.width));
+  const band = await range.boundingBox();
+  const rightClick = (x, y) => page.mouse.click(x, y, { button: 'right' });
+  await rightClick(band.x - 3, band.y + 4);
+  await rightClick(band.x + band.width + 3, band.y + 4);
+  await rightClick(band.x + 4, band.y + band.height + 3);
+  assert(await range.isVisible(), 'Right-click outside the band must preserve the range');
+  assert.equal(await loop.getAttribute('aria-pressed'), 'true');
+  await button('播放').click();
+  // Verify a real wrap on the empty project's transport before clearing it.
+  await page.waitForFunction(() => parseFloat(document.querySelector('.arrangement-playhead').style.left) > 36);
+  await page.waitForFunction(() => parseFloat(document.querySelector('.arrangement-playhead').style.left) < 30);
+  await rightClick(band.x + band.width / 2, band.y + 4);
+  await range.waitFor({ state: 'detached' });
+  await page.waitForFunction(end => parseFloat(document.querySelector('.arrangement-playhead').style.left) > end + 8, end);
+  assert.equal(await loop.getAttribute('aria-pressed'), 'false');
+  await button('停止并回到起点').click();
+  await menu('编辑').click();
+  await page.locator('.menu-items button').filter({ hasText: '撤销' }).first().click();
+  await range.waitFor();
+  assert.equal(await loop.getAttribute('aria-pressed'), 'true');
+  await loop.click();
+  assert.equal(await loop.getAttribute('aria-pressed'), 'false');
+  assert(await range.isVisible());
+  await rightClick(band.x + 2, band.y + 4);
+  await range.waitFor({ state: 'detached' });
+  await menu('编辑').click();
+  await page.locator('.menu-items button').filter({ hasText: '撤销' }).first().click();
+  await range.waitFor();
+  assert.equal(await loop.getAttribute('aria-pressed'), 'false');
+  await menu('播放').click();
+  await menu('清除循环范围').click();
+  await range.waitFor({ state: 'detached' });
+  await page.locator('.clip-actions summary').click();
+  await button('按所选片段设置循环').click();
+  await clear.click();
+  assert.equal(await range.count(), 0);
+  const file = path.join(profile, 'cleared.nbsx');
+  await app.evaluate(({ BrowserWindow, dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    BrowserWindow.getAllWindows()[0].webContents.send('menu', 'save');
+  }, file);
+  await page.waitForFunction(() => document.querySelector('.status-message')?.textContent.includes('已保存'));
+  const saved = JSON.parse(strFromU8(unzipSync(await readFile(file))['project.json']));
+  assert.equal(saved.cycle, undefined);
+  assert.equal(saved.regions.length, 1);
+  assert.deepEqual(errors, []);
+  console.log('Cycle wrap, right-click inside/outside active and inactive ranges, playback, undo, toggle, menu, selected clip and NBSX save passed');
+} finally {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach(win => win.destroy()));
+  await app.close();
+}

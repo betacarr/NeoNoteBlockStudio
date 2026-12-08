@@ -11,7 +11,7 @@ import type { Note, Project } from '../src/core/types';
 const MAX = 1e12;
 function fixture(period = 4, length = period, loop = false) {
   const project = createProject('Atomic note edit'); project.ppq = 1;
-  project.patterns[0].length = period; project.patterns[0].notes = [{ ...newNote(.25, 66, .125), id: 'source-note', velocity: .8,
+  project.patterns[0].length = period; project.patterns[0].notes = [{ ...newNote(0, 66, 1), id: 'source-note', velocity: .8,
     pan: -.25, detune: 17.25, height: 3.5, instrumentId: 'bell', midiSource: { onOrder: 4, offOrder: 7, releaseVelocity: 43, offSourceTrack: 9 } }];
   Object.assign(project.regions[0], { length, loop });
   const target: NoteEditTarget = { patternId: project.patterns[0].id, regionId: project.regions[0].id, trackId: project.tracks[0].id };
@@ -89,25 +89,25 @@ describe('source growth and shared occurrence limits', () => {
     const { project, target, pattern, region } = fixture();
     project.regions.push({ ...region, id: 'loop-copy', length: 12, loop: true }, { ...region, id: 'cropped', offset: 1, length: 2 });
     const loop = project.regions[1], cropped = project.regions[2], midi = pattern.notes[0].midiSource;
-    const notes = [...pattern.notes, { ...newNote(4.5, 70, 1000), id: 'new-note' }];
+    const notes = [...pattern.notes, { ...newNote(5, 70, 1000), id: 'new-note' }];
     expect(applyNoteEdit(project, target, notes)).toBe(true);
     expect(pattern.length).toBe(8); expect(region.length).toBe(8); expect(pattern.notes).toBe(notes); expect(pattern.notes[0].midiSource).toBe(midi);
     expect(project.regions[1]).toBe(loop); expect(loop.length).toBe(12); expect(project.regions[2]).toBe(cropped); expect(cropped).toMatchObject({ offset: 1, length: 2 });
     expect(project.regions.every(item => item.patternId === target.patternId)).toBe(true); expect(expansionError(project, true)).toBeUndefined();
   });
 
-  it('does not grow for an in-period fractional onset, duration tail, metadata edit, or an unchanged legacy far note', () => {
-    const { project, target, pattern, region } = fixture(1, 4, true);
-    expect(applyNoteEdit(project, target, [{ ...pattern.notes[0], tick: .9375, duration: MAX }])).toBe(true);
-    expect(pattern.length).toBe(1); expect(region.length).toBe(4); expect(pattern.notes[0].duration).toBe(MAX);
+  it('does not grow for an in-period onset, duration tail, metadata edit, or an unchanged legacy far note', () => {
+    const { project, target, pattern, region } = fixture(2, 4, true);
+    expect(applyNoteEdit(project, target, [{ ...pattern.notes[0], tick: 1, duration: MAX }])).toBe(true);
+    expect(pattern.length).toBe(2); expect(region.length).toBe(4); expect(pattern.notes[0].duration).toBe(MAX);
     const legacy = { ...newNote(MAX, 60, 0), id: 'legacy-far' }; pattern.notes.push(legacy);
     expect(applyNoteEdit(project, target, pattern.notes.map(note => note.id === 'source-note' ? { ...note, detune: 32.5 } : note))).toBe(true);
-    expect(pattern.length).toBe(1); expect(region.length).toBe(4); expect(pattern.notes[1]).toBe(legacy);
+    expect(pattern.length).toBe(2); expect(region.length).toBe(4); expect(pattern.notes[1]).toBe(legacy);
   });
 
   it('keeps unrelated far notes out of growth when a different new onset stays inside the source', () => {
     const { project, target, pattern } = fixture(); pattern.notes.push({ ...newNote(MAX, 55, 0), id: 'legacy-far' });
-    expect(applyNoteEdit(project, target, [...pattern.notes, { ...newNote(.75, 72, 0), id: 'new-in-period' }])).toBe(true);
+    expect(applyNoteEdit(project, target, [...pattern.notes, { ...newNote(1, 72, 0), id: 'new-in-period' }])).toBe(true);
     expect(pattern.length).toBe(4); expect(project.regions[0].length).toBe(4);
   });
 
@@ -126,23 +126,23 @@ describe('source growth and shared occurrence limits', () => {
 
   it('accepts exactly two million onsets and rejects a third note atomically without expanding event arrays', () => {
     const { project, target, pattern } = fixture(1, 1000000, true);
-    expect(applyNoteEdit(project, target, [...pattern.notes, { ...newNote(.75, 60, 0), id: 'second-note' }])).toBe(true);
+    expect(applyNoteEdit(project, target, [...pattern.notes, { ...newNote(0, 60, 0), id: 'second-note' }])).toBe(true);
     expect(expansionError(project, true)).toBeUndefined();
-    expectRejected(project, target, [...pattern.notes, { ...newNote(.5, 62, 0), id: 'third-note' }], /200 万/);
+    expectRejected(project, target, [...pattern.notes, { ...newNote(0, 62, 0), id: 'third-note' }], /200 万/);
   });
 
   it.each(['muted', 'not-solo'] as const)('counts all shared loop copies even when the edited track is %s', hidden => {
     const { project, target, pattern, region } = fixture(1, 1000000, true); project.regions.push({ ...region, id: 'shared-copy' });
     if (hidden === 'muted') project.tracks[0].muted = true; else project.tracks.push({ ...newTrack('Solo'), solo: true });
     expect(expansionError(project, false)).toBeUndefined(); expect(expansionError(project, true)).toBeUndefined();
-    expectRejected(project, target, [...pattern.notes, { ...newNote(.75, 62, 0), id: 'too-many' }], /200 万/);
+    expectRejected(project, target, [...pattern.notes, { ...newNote(0, 62, 0), id: 'too-many' }], /200 万/);
   });
 
   it('permits non-count edits on a legacy over-expanded source so it can still be repaired', () => {
-    const { project, target, pattern } = fixture(1, 2000001, true); expect(expansionError(project, true)).toMatch(/200 万/);
+    const { project, target, pattern } = fixture(2, 4000002, true); expect(expansionError(project, true)).toMatch(/200 万/);
     expect(applyNoteEdit(project, target, [{ ...pattern.notes[0], velocity: .5, detune: 100, duration: 0 }])).toBe(true);
     expect(pattern.notes[0]).toMatchObject({ velocity: .5, detune: 100, duration: 0 });
-    expectRejected(project, target, [{ ...pattern.notes[0], tick: .5 }], /200 万/);
+    expectRejected(project, target, [{ ...pattern.notes[0], tick: 1 }], /200 万/);
     expect(applyNoteEdit(project, target, [])).toBe(true); expect(pattern.notes).toEqual([]); expect(expansionError(project, true)).toBeUndefined();
   });
 });
@@ -150,8 +150,8 @@ describe('source growth and shared occurrence limits', () => {
 describe('metadata, structural sharing and actual save safety', () => {
   it('changes only requested notes and required geometry through an Immer draft, preserving full embedded source data', () => {
     const { project, target, pattern } = fixture(), before = structuredClone(project);
-    pattern.notes.push({ ...newNote(.5, 70, .25), id: 'other' });
-    pattern.midiEvents = [{ id: 'sysex', tick: 3.5, order: 2, sourceTrack: 9, event: { deltaTime: 0, type: 'sysEx', data: [1, 2, 3] } }];
+    pattern.notes.push({ ...newNote(1, 70, 1), id: 'other' });
+    pattern.midiEvents = [{ id: 'sysex', tick: 3, order: 2, sourceTrack: 9, event: { deltaTime: 0, type: 'sysEx', data: [1, 2, 3] } }];
     project.assets = [{ id: 'original-midi', name: 'original.mid', mime: 'audio/midi', data: 'AQIDBA==' }, { id: 'sound', name: 'sound.wav', mime: 'audio/wav', data: 'AQID' }];
     project.midi = { schema: 1, format: 1, sourceAssetId: 'original-midi', conductor: [{ id: 'conductor', tick: 2, order: 1, event: { deltaTime: 0, type: 'text', text: 'Keep all' } }] };
     const pristine = structuredClone(project), allocate = vi.spyOn(crypto, 'randomUUID');
@@ -172,11 +172,11 @@ describe('metadata, structural sharing and actual save safety', () => {
     const { project, target } = fixture(), before = structuredClone(project);
     const next = produce(project, draft => {
       draft.author = 'Earlier in the same transaction'; draft.patterns[0].length = 8; draft.regions[0].length = 8;
-      const notes = [{ ...draft.patterns[0].notes[0], tick: 7.5, velocity: .5 }];
+      const notes = [{ ...draft.patterns[0].notes[0], tick: 7, velocity: .5 }];
       expect(applyNoteEdit(draft, target, notes)).toBe(true);
     });
     expect(project).toEqual(before); expect(next.author).toBe('Earlier in the same transaction');
-    expect(next.patterns[0].length).toBe(8); expect(next.regions[0].length).toBe(8); expect(next.patterns[0].notes[0].tick).toBe(7.5);
+    expect(next.patterns[0].length).toBe(8); expect(next.regions[0].length).toBe(8); expect(next.patterns[0].notes[0].tick).toBe(7);
     expect({ ...openNbsx(saveNbsx(next)), modifiedAt: next.modifiedAt }).toEqual(next);
   });
 

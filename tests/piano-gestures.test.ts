@@ -1,4 +1,7 @@
+import { canvasTokens } from '../src/ui/canvas-tokens';
+import type { ActivityEntry } from '../src/agent/activity-types';
 import { NoteDeletionFeedback, deletionFeedbackCandidates } from '../src/ui/note-deletion-feedback';
+import { PIANO_DRAW_FEEDBACK_MS, PIANO_PASTE_FEEDBACK_MS, pianoPasteBounds } from '../src/ui/piano-edit-feedback';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,6 +14,8 @@ import { clampPianoZoom, planPianoView, planPianoRowZoom, pianoRowHeaderWidth, p
 import { PianoNoteIndex, type PianoNoteQuery, type PianoNoteQueryStats } from '../src/ui/piano-note-index';
 import { previewPianoNotes } from '../src/ui/piano-preview';
 import { velocityBounds, constrainVelocityDelta, changeNoteVelocities } from '../src/core/note-velocity';
+import * as pianoAgentActivity from '../src/ui/piano-agent-activity';
+import { planPianoGameInspection } from '../src/ui/piano-game-tick';
 
 // Execute the real component's returned callbacks on inert refs/hooks. These are
 // component-callback unit tests, not physical pointer/keyboard or browser tests.
@@ -23,7 +28,7 @@ type InertElement = { type: unknown; props: Record<string, any> };
 type EffectSlot = { deps?: unknown[]; cleanup?: () => void };
 type PaintCommand = { kind: 'body' | 'rectangle'; args: number[]; style: string };
 
-function pianoFixture(options: { drumRows?: RollProps['drumRows']; notes?: RollProps['pattern']['notes']; selected?: string[]; viewKey?: string; length?: number; paint?: boolean; size?: { width: number; height: number } } = {}) {
+function pianoFixture(options: { drumRows?: RollProps['drumRows']; notes?: RollProps['pattern']['notes']; selected?: string[]; viewKey?: string; length?: number; paint?: boolean; motion?: boolean; size?: { width: number; height: number } } = {}) {
   const project = createProject(), pattern = project.patterns[0], region = project.regions[0];
   const dimensions = options.size ?? { width: 800, height: 400 };
   pattern.length = region.length = options.length ?? 1920;
@@ -52,8 +57,8 @@ function pianoFixture(options: { drumRows?: RollProps['drumRows']; notes?: RollP
     moveTo() {}, lineTo() {}, stroke() {}, fill() {}, strokeRect() {}, setLineDash() {}, fillText() {},
     measureText: (text: string) => ({ width: text.length * 6 }),
     roundRect: (...args: number[]) => recordPaint('body', args), fillRect: (...args: number[]) => recordPaint('rectangle', args) };
-  let hook = 0, frame = 0, dirty = false;
-  const canvas = { ...dimensions, style: { cursor: '' }, focus: vi.fn(), getContext: () => options.paint ? context : null,
+  let hook = 0, frame = 0, dirty = false, now = 0;
+  const canvas = { ...dimensions, dataset: {} as Record<string, string>, style: { cursor: '' }, focus: vi.fn(), getContext: () => options.paint ? context : null,
     getBoundingClientRect: () => ({ left: 0, top: 0 }), addEventListener: vi.fn(), removeEventListener: vi.fn(),
     setPointerCapture: (id: number) => captures.add(id), hasPointerCapture: (id: number) => captures.has(id), releasePointerCapture: (id: number) => captures.delete(id) };
   const useRef = (initial: unknown) => { const index = hook++; hooks[index] ??= { current: initial }; return hooks[index]; };
@@ -73,9 +78,11 @@ function pianoFixture(options: { drumRows?: RollProps['drumRows']; notes?: RollP
   // Explicit inert React-event flush boundary: settle queued parent props and
   // layout effects before the handler continues, without claiming a DOM mount.
   const flushBoundary = vi.fn((update: () => void) => { update(); render(); });
-  const dependencies = { NoteDeletionFeedback, deletionFeedbackCandidates, React: { Fragment: Symbol('inert-fragment') }, useRef, useState, useEffect, useLayoutEffect: useEffect, useId: () => 'piano-unit-canvas', element, clamp, newNote, INSTRUMENTS, inNoteBlockRange, noteBlockMidiRange, noteName, constrainNoteMovement, dragNotes, dragPlacedNote, noteResizeHandleWidth, planRegionTrim, regionSourceRanges, noteAt, notesAlongStroke, clampPianoZoom, planPianoView, planPianoRowZoom, pianoRowHeaderWidth, pianoGridTick, pianoGridX, visibleDrumRows,
+  const dependencies = { canvasTokens: () => ({...canvasTokens(), accent:'test-accent'}), ...pianoAgentActivity, planPianoGameInspection, PianoGameTickRuler: () => undefined,
+    NoteDeletionFeedback, deletionFeedbackCandidates, PIANO_DRAW_FEEDBACK_MS, PIANO_PASTE_FEEDBACK_MS, React: { Fragment: Symbol('inert-fragment') }, useRef, useState, useEffect, useLayoutEffect: useEffect, useMemo: (create: () => unknown) => create(), useId: () => 'piano-unit-canvas', element, clamp, newNote, INSTRUMENTS, inNoteBlockRange, noteBlockMidiRange, noteName, constrainNoteMovement, dragNotes, dragPlacedNote, noteResizeHandleWidth, planRegionTrim, regionSourceRanges, noteAt, notesAlongStroke, clampPianoZoom, planPianoView, planPianoRowZoom, pianoRowHeaderWidth, pianoGridTick, pianoGridX, visibleDrumRows,
     PianoNoteIndex: ObservedNoteIndex, previewPianoNotes, velocityBounds, constrainVelocityDelta, changeNoteVelocities, flushSync: flushBoundary,
-    EditorScrollbar: () => undefined, ResizeObserver: ResizeObserverStub, window: { devicePixelRatio: 1, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    EditorScrollbar: () => undefined, ResizeObserver: ResizeObserverStub, window: { devicePixelRatio: 1, matchMedia: () => ({ matches: !options.motion }), addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    performance: { now: () => now },
     requestAnimationFrame: (callback: FrameRequestCallback) => { const id = ++frame; frames.set(id, callback); return id; }, cancelAnimationFrame: (id: number) => frames.delete(id) };
   const Component = Function(...Object.keys(dependencies), `${componentCode}\nreturn PianoRoll;`)(...Object.values(dependencies));
   const onSelect = vi.fn((ids: Set<string>) => { props = { ...props, selected: new Set(ids) }; dirty = true; });
@@ -104,7 +111,7 @@ function pianoFixture(options: { drumRows?: RollProps['drumRows']; notes?: RollP
   const dispatch = (name: string, value: ReturnType<typeof event>) => { const handler = render().props[name]; expect(handler, `Actual canvas callback ${name}`).toBeTypeOf('function'); handler(value); };
   render();
   return { originalNotes, onSelect, onEdit, onZoom, event, at, point, gridPoint, velocityPoint, movePoints, rect, view, scrollbar, dispatch, render, captures, frames, indexWork, paints, canvas, flushBoundary,
-    lastPaint: () => paints.at(-1) ?? [], props: () => props,
+    lastPaint: () => paints.at(-1) ?? [], props: () => props, advance: (time: number) => { now = time; render(); },
     menu: () => { render(); return elements(tree).find(node => node.props.role === 'menu'); },
     menuItem: (text: string) => { render(); return elements(tree).find(node => node.props.role === 'menuitem' && node.props.children?.flat(Infinity).includes(text)); },
     wheelZoom: (x: number, deltaY: number) => { const handle = canvas.addEventListener.mock.calls.find(call => call[0] === 'wheel')?.[1]; if (!handle) throw new Error('Actual wheel listener missing'); handle({ clientX: x, deltaY, ctrlKey: true, metaKey: false, preventDefault() {}, stopPropagation() {} }); render(); },
@@ -113,6 +120,132 @@ function pianoFixture(options: { drumRows?: RollProps['drumRows']; notes?: RollP
     deferProps: (change: Partial<RollProps>) => { props = { ...props, ...change }; dirty = true; },
     update: (change: Partial<RollProps>, effects = true) => { props = { ...props, ...change }; return render(effects); } };
 }
+
+describe('PianoRoll edit feedback', () => {
+  it('eases the real piano body from the old coordinates to the committed source note and stops requesting frames', () => {
+    const state = pianoFixture({ paint: true, motion: true, selected: [] });
+    const [before, other] = state.originalNotes;
+    const after = { ...before, tick: before.tick + 125, midi: before.midi - 2, duration: before.duration + 60, velocity: .4 };
+    const pattern = state.props().pattern;
+    const entry: ActivityEntry = { id: 'edit', sessionId: 'local', startedAt: 1, command: 'note.update', title: 'Edit',
+      category: 'edit', status: 'success', summary: 'Updated', revision: 1, changes: [{ patternId: pattern.id, before, after }] };
+    const liveBody = () => state.lastPaint().find(paint => paint.kind === 'body' && paint.style === state.props().track.color)!.args;
+    const previous = state.rect(before), destination = state.rect(after);
+    state.update({ pattern: { ...pattern, notes: [after, other] }, agentVisual: { entry, motion: 'full' } });
+    expect(state.canvas.dataset.agentActivity).toBe('edit');
+    expect(liveBody().slice(0, 3)).toEqual([previous.x + 1, previous.y + 1, previous.width - 2]);
+    state.advance(125);
+    expect(liveBody()[0]).toBeGreaterThan(previous.x + 1);
+    expect(liveBody()[0]).toBeLessThan(destination.x + 1);
+    expect(liveBody()[1]).toBeGreaterThan(previous.y + 1);
+    expect(liveBody()[2]).toBeGreaterThan(previous.width - 2);
+    state.advance(460);
+    expect(liveBody().slice(0, 3)).toEqual([destination.x + 1, destination.y + 1, destination.width - 2]);
+    state.advance(900);
+    expect(state.canvas.dataset.agentActivity).toBe('idle');
+    expect(state.frames.size).toBe(0);
+  });
+
+  it('keeps a preview off the live piano body and uses a static committed state under reduced motion', () => {
+    const state = pianoFixture({ paint: true, motion: false, selected: [] });
+    const [before, other] = state.originalNotes;
+    const after = { ...before, tick: before.tick + 125 };
+    const pattern = state.props().pattern;
+    const entry: ActivityEntry = { id: 'edit', sessionId: 'local', startedAt: 1, command: 'note.quantize', title: 'Quantize',
+      category: 'edit', status: 'preview', summary: 'Preview', revision: 1, changes: [{ patternId: pattern.id, before, after }] };
+    const liveBody = () => state.lastPaint().find(paint => paint.kind === 'body' && paint.style === state.props().track.color)!.args;
+    state.update({ agentVisual: { entry, motion: 'full' } });
+    expect(state.canvas.dataset.agentActivity).toBe('preview');
+    expect(liveBody()[0]).toBe(state.rect(before).x + 1);
+    expect(state.frames.size).toBe(0);
+    state.update({ pattern: { ...pattern, notes: [after, other] }, agentVisual: { entry: { ...entry, status: 'success' }, motion: 'full' } });
+    expect(liveBody()[0]).toBe(state.rect(after).x + 1);
+    expect(state.frames.size).toBe(0);
+    state.advance(851);
+    expect(state.canvas.dataset.agentActivity).toBe('idle');
+  });
+
+  it('preserves a usable pitch grid above the velocity lane in a short mixer split', () => {
+    const state = pianoFixture({ size: { width: 680, height: 128 } });
+    expect(state.view().height).toBe(52);
+  });
+  it('lights only a committed draw and expires at 100 ms', () => {
+    const state = pianoFixture({ paint: true, motion: true });
+    const point = state.at(state.gridPoint(840, 81));
+    state.dispatch('onPointerDown', point);
+    expect(state.canvas.dataset.drawFeedbackCount).toBe('0');
+    state.dispatch('onPointerUp', point);
+    state.render();
+    expect(state.canvas.dataset.drawFeedbackCount).toBe('1');
+    expect(state.lastPaint().filter(command => command.kind === 'rectangle' && command.style === 'test-accent' && command.args[3] === 1)).toHaveLength(1);
+    state.advance(99);
+    expect(state.canvas.dataset.drawFeedbackCount).toBe('1');
+    state.advance(100);
+    expect(state.canvas.dataset.drawFeedbackCount).toBe('0');
+  });
+
+  it('keeps rejected draws and reduced-motion edits free of effects', () => {
+    const rejected = pianoFixture({ paint: true, motion: true });
+    rejected.update({ onEdit: () => false });
+    const rejectedPoint = rejected.at(rejected.gridPoint(840, 81));
+    rejected.dispatch('onPointerDown', rejectedPoint);
+    rejected.dispatch('onPointerUp', rejectedPoint);
+    expect(rejected.canvas.dataset.drawFeedbackCount).toBe('0');
+    expect(rejected.props().pattern.notes).toEqual(rejected.originalNotes);
+
+    const reduced = pianoFixture({ paint: true, viewKey: 'region' });
+    const reducedPoint = reduced.at(reduced.gridPoint(840, 81));
+    reduced.dispatch('onPointerDown', reducedPoint);
+    reduced.dispatch('onPointerUp', reducedPoint);
+    reduced.render();
+    expect(reduced.props().pattern.notes).toHaveLength(3);
+    expect(reduced.canvas.dataset.drawFeedbackCount).toBe('0');
+    const pattern = reduced.props().pattern, added = [newNote(1000, 80), newNote(1100, 81)];
+    const notes = [...pattern.notes, ...added];
+    reduced.update({ pattern: { ...pattern, notes }, editFeedback: { notes, viewKey: 'region', action: { kind: 'paste', bounds: pianoPasteBounds(added) } } });
+    expect(reduced.canvas.dataset.pasteFeedbackActive).toBe('false');
+  });
+
+  it('requires a matching paste or deletion receipt and does not replay either on history changes', () => {
+    const state = pianoFixture({ paint: true, motion: true, viewKey: 'region' });
+    const original = state.props().pattern;
+    const added = Array.from({ length: 1000 }, (_, index) => ({ ...newNote(840 + index, 81), id: `paste-${index}` }));
+    const notes = [...original.notes, ...added];
+    const editFeedback = { notes, viewKey: 'region', action: { kind: 'paste' as const, bounds: pianoPasteBounds(added) } };
+    state.update({ pattern: { ...original, notes }, editFeedback });
+    expect(state.canvas.dataset).toMatchObject({ pasteFeedbackActive: 'true', drawFeedbackCount: '0' });
+    state.advance(119);
+    expect(state.canvas.dataset.pasteFeedbackActive).toBe('true');
+    state.advance(120);
+    expect(state.canvas.dataset.pasteFeedbackActive).toBe('false');
+    state.update({ pattern: original });
+    expect(state.canvas.dataset.deletionFeedbackCount).toBe('0');
+    state.update({ pattern: { ...original, notes } });
+    expect(state.canvas.dataset.pasteFeedbackActive).toBe('false');
+
+    const reduced = notes.filter(note => note.id !== 'a');
+    const deletion = { notes: reduced, viewKey: 'region', action: { kind: 'delete' as const, ids: new Set(['a']) } };
+    state.update({ pattern: { ...original, notes: reduced }, editFeedback: deletion });
+    expect(state.canvas.dataset.deletionFeedbackCount).toBe('1');
+    state.update({ pattern: { ...original, notes } });
+    expect(state.canvas.dataset.deletionFeedbackCount).toBe('0');
+    state.update({ pattern: { ...original, notes: reduced } });
+    expect(state.canvas.dataset.deletionFeedbackCount).toBe('0');
+  });
+
+  it('seeks immediately once per snapped position, including across pointer release', () => {
+    const state = pianoFixture();
+    const from = state.gridPoint(240, 84), to = state.gridPoint(480, 84);
+    state.dispatch('onPointerDown', state.event(from.x, 12));
+    expect(state.props().onSeek).toHaveBeenCalledExactlyOnceWith(240);
+    state.dispatch('onPointerMove', state.event(from.x + 1, 12));
+    expect(state.props().onSeek).toHaveBeenCalledTimes(1);
+    state.dispatch('onPointerMove', state.event(to.x, 12));
+    expect(state.props().onSeek).toHaveBeenLastCalledWith(480);
+    state.dispatch('onPointerUp', state.event(to.x, 12));
+    expect(state.props().onSeek).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('PianoRoll component gesture callbacks (no physical input)', () => {
   it('ignores right-button drags in the velocity lane without changing selection or notes', () => {

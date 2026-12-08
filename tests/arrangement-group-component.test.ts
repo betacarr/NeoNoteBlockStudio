@@ -1,3 +1,4 @@
+import { canvasTokens } from '../src/ui/canvas-tokens';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
@@ -25,7 +26,7 @@ const harnessSource = readFileSync(new URL('./arrangement-candidates.test.ts', i
 const start = harnessSource.indexOf('function arrangementProject('), end = harnessSource.indexOf('\ndescribe(', start);
 if (start < 0 || end < 0) throw new Error('Existing Arrangement harness boundaries missing');
 const sameDeps = (a?: unknown[], b?: unknown[]) => !!a && !!b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
-const dependencies = { componentCode, sameDeps, createProject, newNote, createMeterMap, playbackEndTick, filterTracks, inspectTrackDelete, trackDeleteScope, ArrangementNoteCache, regionPreviewGeometry, regionDragPreview, arrangementTrackAt, ArrangementGroupGesture, captureEditorPointer, startHorizontalEdgeScroll, startVerticalEdgeScroll, vi };
+const dependencies = { canvasTokens, componentCode, sameDeps, createProject, newNote, createMeterMap, playbackEndTick, filterTracks, inspectTrackDelete, trackDeleteScope, ArrangementNoteCache, regionPreviewGeometry, regionDragPreview, arrangementTrackAt, ArrangementGroupGesture, captureEditorPointer, startHorizontalEdgeScroll, startVerticalEdgeScroll, vi };
 const arrangementFixture = Function(...Object.keys(dependencies), `${transformSync(harnessSource.slice(start, end), { loader: 'ts', target: 'es2022' }).code}\nreturn arrangementFixture;`)(...Object.values(dependencies));
 
 function fixture(selected = ['c'], instrumentFilter = '') {

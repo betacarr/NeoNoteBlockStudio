@@ -21,15 +21,16 @@ describe('TrackInstrumentFilter actual render and callbacks', () => {
     const test = fixture({ context });
     expect(test.tree.props.className).toBe('track-instrument-filter');
     expect(test.select.props['aria-label']).toBe(`${context}乐器筛选`); expect(test.select.props.value).toBe('');
-    expect(test.button.props).toMatchObject({ type: 'button', 'aria-label': `清除${context}乐器筛选`, disabled: true });
+    expect(test.button.props).toMatchObject({ type: 'button', 'aria-label': `清除${context}乐器筛选`, disabled: true, hidden: true });
     expect(test.options.map(node => [node.props.value, text(node)])).toEqual([['', '全部乐器（3）'], ['custom', '我的采样（1）'], ['harp', '钢琴（2）']]);
-    expect(text(test.tree)).toContain('显示 3 / 3 轨');
+    expect(test.nodes.find(node => node.type === 'span')?.props.hidden).toBe(true);
     expect(test.select.props.title).toContain('默认乐器'); expect(test.select.props.title).toContain('仅影响显示'); expect(test.select.props.title).toContain('单音符音色不参与');
   });
 
   it('shows the filtered count without renumbering, copying or muting tracks', () => {
     const test = fixture({ value: 'harp' }), before = structuredClone(test.props.tracks);
-    expect(text(test.tree)).toContain('显示 2 / 3 轨'); expect(test.button.props.disabled).toBe(false);
+    expect(text(test.tree)).toContain('显示 2 / 3 轨'); expect(test.button.props).toMatchObject({ hidden: false, disabled: false });
+    expect(test.nodes.find(node => node.type === 'span')?.props.hidden).toBe(false);
     expect(test.props.tracks).toEqual(before); expect(test.props.onChange).not.toHaveBeenCalled();
   });
 

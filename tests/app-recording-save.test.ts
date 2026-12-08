@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -27,7 +28,7 @@ const actualCode = transformSync([
   between('  async function openBytes(', '\n  async function open()'),
   between('  function projectForSave(', '\n  async function saveOriginalMidi('),
   between('  async function save(as', '\n  async function newProject('),
-  between('  async function newProject()', '\n  async function clearPreviousRecovery('),
+  between('  async function newProject(', '\n  async function clearPreviousRecovery('),
   between('  midiDown.current =', '\n  function toggleRecord('),
   between('    const onKeyDown =', "\n    window.addEventListener('keydown'"),
   between('const blur = () => finishHeld.current();', " window.addEventListener('blur'"),
@@ -69,7 +70,7 @@ function fixture({ live = false, caret = 0, length = 1920, ppq = 480, snap = 0, 
     keyboardEnabled: false, recording: true, modal: null, setModal: vi.fn(), isShortcutInput, shortcutForEvent, commandForShortcut, shortcutPlatform: 'win32', bindings: inspectShortcuts('fl', {}, 'win32').effective,
     setInterval: (callback: () => void) => { timers.push(callback); return timers.length; }, clearInterval: vi.fn(),
   };
-  const api = Function(...Object.keys(scope), `${actualCode}\nreturn { save, projectForSave, newProject, openBytes, stop, blur, onKeyDown, onKeyUp, setupAutosave, commit, saveClose: saveCloseCommand['save-close'], setDocumentKey: (key) => { editorDocumentKey = key; } };`)(...Object.values(scope)) as {
+  const api = appCallback(scope, `${actualCode}\nreturn { save, projectForSave, newProject, openBytes, stop, blur, onKeyDown, onKeyUp, setupAutosave, commit, saveClose: saveCloseCommand['save-close'], setDocumentKey: (key) => { editorDocumentKey = key; } };`) as {
     save: (as?: boolean) => Promise<boolean>; projectForSave: (base?: Project) => Project; newProject: () => Promise<void>; openBytes: (name: string, bytes: Uint8Array, path?: string) => Promise<void>;
     stop: () => void; blur: () => void; onKeyDown: (event: any) => void; onKeyUp: (event: any) => void; setupAutosave: (dirty: boolean, held: boolean) => () => void; commit: (label: string, change: (project: Project) => void) => void;
     saveClose: () => void; setDocumentKey: (value: number) => void;
@@ -230,7 +231,7 @@ describe('App held-recording save boundaries (source-derived integration)', () =
     expect(test.history.current).toHaveLength(2); expect(test.keysHeld.current.size).toBe(0); expect(test.state.held).toBe(false);
   });
 
-  it('retains a one-tick loop period and both chord notes at a fractional onset', () => {
+  it('retains a one-tick loop period and both chord notes at the rounded loop boundary', () => {
     const test = fixture({ live: true, ppq: 1, snap: 64, loop: true, length: 1 }); test.at(.9375);
     test.down('a', 60); test.down('b', 64);
     const a = test.keysHeld.current.get('a')!, b = test.keysHeld.current.get('b')!;
@@ -239,8 +240,8 @@ describe('App held-recording save boundaries (source-derived integration)', () =
     expect(test.keysHeld.current.get('b')!.noteId).toBe(b.noteId); expect(test.state.held).toBe(true);
     test.up('b');
     expect(test.recorded()).toEqual([
-      { id: a.noteId, tick: .9375, duration: 1, midi: 60, velocity: .7, pan: 0, detune: 0, height: 0 },
-      { id: b.noteId, tick: .9375, duration: 1, midi: 64, velocity: .7, pan: 0, detune: 0, height: 0 },
+      { id: a.noteId, tick: 0, duration: 1, midi: 60, velocity: .7, pan: 0, detune: 0, height: 0 },
+      { id: b.noteId, tick: 0, duration: 1, midi: 64, velocity: .7, pan: 0, detune: 0, height: 0 },
     ]);
     expect(test.projectRef.current.patterns[0].length).toBe(1); expect(test.projectRef.current.regions[0].length).toBe(1);
     expect(test.history.current).toHaveLength(2); expect(test.keysHeld.current.size).toBe(0); expect(test.state.held).toBe(false);

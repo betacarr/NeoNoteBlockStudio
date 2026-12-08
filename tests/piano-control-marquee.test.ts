@@ -1,4 +1,6 @@
+import { canvasTokens } from '../src/ui/canvas-tokens';
 import { NoteDeletionFeedback, deletionFeedbackCandidates } from '../src/ui/note-deletion-feedback';
+import { PIANO_DRAW_FEEDBACK_MS, PIANO_PASTE_FEEDBACK_MS } from '../src/ui/piano-edit-feedback';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,6 +13,8 @@ import { clampPianoZoom, planPianoView, planPianoRowZoom, pianoRowHeaderWidth, p
 import { PianoNoteIndex } from '../src/ui/piano-note-index';
 import { previewPianoNotes } from '../src/ui/piano-preview';
 import { velocityBounds, constrainVelocityDelta, changeNoteVelocities } from '../src/core/note-velocity';
+import * as pianoAgentActivity from '../src/ui/piano-agent-activity';
+import { planPianoGameInspection } from '../src/ui/piano-game-tick';
 
 // Reuse the existing inert hooks/refs harness, without importing its test cases.
 // It compiles the current real component and runs its callbacks/ResizeObserver;
@@ -23,7 +27,7 @@ const existingHarness = readFileSync(new URL('./piano-gestures.test.ts', import.
 const start = existingHarness.indexOf('function pianoFixture('), end = existingHarness.indexOf('\ndescribe(', start);
 if (start < 0 || end < 0) throw new Error('PianoRoll callback harness boundaries were not found');
 const harnessCode = transformSync(existingHarness.slice(start, end), { loader: 'ts', target: 'es2022' }).code;
-const dependencies = { NoteDeletionFeedback, deletionFeedbackCandidates, componentCode, clamp, createProject, newNote, INSTRUMENTS, inNoteBlockRange, noteBlockMidiRange, noteName, createMeterMap, constrainNoteMovement, dragNotes, dragPlacedNote, noteResizeHandleWidth, planRegionTrim, regionSourceRanges, noteAt, notesAlongStroke, clampPianoZoom, planPianoView, planPianoRowZoom, pianoRowHeaderWidth, pianoGridTick, pianoGridX, visibleDrumRows, PianoNoteIndex, previewPianoNotes, velocityBounds, constrainVelocityDelta, changeNoteVelocities, expect, vi };
+const dependencies = { canvasTokens, pianoAgentActivity, planPianoGameInspection, NoteDeletionFeedback, deletionFeedbackCandidates, PIANO_DRAW_FEEDBACK_MS, PIANO_PASTE_FEEDBACK_MS, componentCode, clamp, createProject, newNote, INSTRUMENTS, inNoteBlockRange, noteBlockMidiRange, noteName, createMeterMap, constrainNoteMovement, dragNotes, dragPlacedNote, noteResizeHandleWidth, planRegionTrim, regionSourceRanges, noteAt, notesAlongStroke, clampPianoZoom, planPianoView, planPianoRowZoom, pianoRowHeaderWidth, pianoGridTick, pianoGridX, visibleDrumRows, PianoNoteIndex, previewPianoNotes, velocityBounds, constrainVelocityDelta, changeNoteVelocities, expect, vi };
 const pianoFixture = Function(...Object.keys(dependencies), `${harnessCode}\nreturn pianoFixture;`)(...Object.values(dependencies));
 
 type Point = { x: number; y: number };

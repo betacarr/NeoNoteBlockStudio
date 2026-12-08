@@ -1,4 +1,4 @@
-import { assertNotes, resourceIndex, assertInstrument, assetBytes, sameInstrument, sameAsset, sizeBudget, NBSX_SAVE_TIMESTAMP } from './clipboard-resources';
+import { assertNotes, resourceIndex, assertInstrument, assetBytes, sameInstrument, sameAsset, sizeBudget, NBSX_SAVE_TIMESTAMP, rescaleTick } from './clipboard-resources';
 import { MAX_PROJECT_TICK } from './expansion';
 import { uid, validateProject } from './project';
 import type { Asset, Diagnostic, Instrument, Pattern, Project, Region, Track } from './types';
@@ -98,6 +98,7 @@ export function planRegionPaste(target: Project, clipboard: RegionClipboard, tar
   const usedRows = new Set(clipboard.regions.map(region => sourceRows.get(region.trackId)!));
   for (const row of usedRows) {
     const track = target.tracks[base + row];
+    if (track?.kind === 'audio') throw new Error('音符片段只能粘贴到音符轨道。');
     if (track && (track.locked || visibleTrackIds !== undefined && !visibleTrackIds.has(track.id))) throw new Error('粘贴目标包含已锁定或被筛选隐藏的轨道。');
   }
   let notes = 0, messages = target.midi?.conductor.length ?? 0;
@@ -108,8 +109,9 @@ export function planRegionPaste(target: Project, clipboard: RegionClipboard, tar
   }
   let firstTick = Infinity; for (const region of clipboard.regions) firstTick = Math.min(firstTick, region.start);
   const ratio = target.ppq / clipboard.ppq;
-  const scaled = (value: number, min = 0) => { const next = value * ratio; if (!finite(next, min)) throw new Error('片段 PPQ 换算后的时间或长度超过工程范围。'); return next; };
-  const starts = clipboard.regions.map(region => { const start = targetTick + (region.start - firstTick) * ratio; if (!finite(start)) throw new Error('片段粘贴起点超过工程范围。'); scaled(region.length, 1); scaled(region.offset); return start; });
+  const convert = (value: number) => rescaleTick(value, clipboard.ppq, target.ppq);
+  const scaled = (value: number, min = 0) => { const next = Math.max(min, convert(value)); if (!finite(next, min)) throw new Error('片段 PPQ 换算后的时间或长度超过工程范围。'); return next; };
+  const starts = clipboard.regions.map(region => { const start = Math.round(targetTick) + convert(region.start - firstTick); if (!finite(start)) throw new Error('片段粘贴起点超过工程范围。'); scaled(region.length, 1); scaled(region.offset); return start; });
   for (const pattern of clipboard.patterns) {
     scaled(pattern.length, 1); for (const note of pattern.notes) { scaled(note.tick); scaled(note.duration); }
     for (const event of pattern.midiEvents ?? []) scaled(event.tick);
@@ -149,12 +151,15 @@ export function planRegionPaste(target: Project, clipboard: RegionClipboard, tar
     const preserveRoute = row < target.tracks.length && clipboard.sourceProjectId === target.id && clipboard.documentKey === documentKey && sourceRegion.trackId === track.id;
     const pattern = structuredClone(source); pattern.id = freshId(); pattern.length = scaled(source.length, 1);
     for (const note of pattern.notes) {
-      note.id = freshId(); note.tick = scaled(note.tick); note.duration = scaled(note.duration);
+      const end = convert(note.tick + note.duration);
+      note.id = freshId(); note.tick = scaled(note.tick); note.duration = end - note.tick;
       if (note.instrumentId !== undefined) note.instrumentId = copyInstrument(note.instrumentId);
       if (!preserveRoute && note.midiSource?.offSourceTrack !== undefined) { delete note.midiSource.offSourceTrack; resetRoutes++; }
     }
     for (const event of pattern.midiEvents ?? []) { event.id = freshId(); event.tick = scaled(event.tick); }
-    patterns.push(pattern); regions.push({ ...structuredClone(sourceRegion), id: freshId(), patternId: pattern.id, trackId: track.id, start: starts[index], length: scaled(sourceRegion.length, 1), offset: scaled(sourceRegion.offset) });
+    const relativeStart = sourceRegion.start - firstTick;
+    const length = Math.max(1, convert(relativeStart + sourceRegion.length) - convert(relativeStart));
+    patterns.push(pattern); regions.push({ ...structuredClone(sourceRegion), id: freshId(), patternId: pattern.id, trackId: track.id, start: starts[index], length, offset: scaled(sourceRegion.offset) });
   }
   const prospective = { ...target, tracks: allTracks, patterns: target.patterns.concat(patterns), regions: target.regions.concat(regions), instruments: target.instruments.concat(instruments), assets: target.assets.concat(assets) };
   validateProject(prospective); assertSize(prospective, true);

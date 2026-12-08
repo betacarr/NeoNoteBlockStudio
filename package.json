@@ -1,7 +1,8 @@
 {
   "name": "neo-noteblock-studio",
-  "version": "0.1.59",
+  "version": "0.2.0",
   "private": true,
+  "workspaces": ["tools/neonbs-cli", "tools/neonbs-mcp"],
   "description": "A MIDI-first desktop note block workstation with NBSX projects and NBS interoperability.",
   "type": "module",
   "main": "dist-electron/main.cjs",
@@ -9,10 +10,18 @@
     "postinstall": "node scripts/install-electron.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build && node scripts/build-electron.mjs",
+    "build": "tsc --noEmit && vite build && node scripts/build-electron.mjs && npm run build:agent",
+    "build:agent": "node scripts/build-agent-tools.mjs",
     "build:electron": "node scripts/build-electron.mjs",
     "test": "vitest run",
     "test:desktop": "node scripts/smoke-desktop.mjs",
+    "test:startup": "node scripts/smoke-desktop.mjs --cold",
+    "test:scroll": "node scripts/smoke-arrangement-scroll.mjs",
+    "test:cycle": "node scripts/smoke-cycle.mjs",
+    "test:obsidian": "node scripts/smoke-obsidian.mjs",
+    "test:agent": "node scripts/smoke-agent.mjs",
+    "test:agent-project": "node scripts/smoke-agent-project.mjs",
+    "test:activity": "node scripts/smoke-agent-activity.mjs",
     "test:lifecycle": "node scripts/smoke-file-lifecycle.mjs",
     "start": "electron .",
     "package:win": "npm run build && electron-builder --win --x64 && node scripts/check-release.mjs",
@@ -37,7 +46,8 @@
     "koffi": "3.3.3",
     "midi-file": "1.2.4",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "spessasynth_core": "4.4.13"
   },
   "devDependencies": {
     "@nbsjs/core": "6.1.0",
@@ -49,6 +59,7 @@
     "electron-builder": "26.15.3",
     "esbuild": "latest",
     "playwright": "1.64.1",
+    "postcss": "8.5.31",
     "typescript": "7.0.2",
     "vite": "8.3.5",
     "vitest": "5.0.5"
@@ -63,6 +74,9 @@
       "dist/**/*",
       "dist-electron/**/*",
       "!**/*.map",
+      "third_party/agent-audio/**/*",
+      "!node_modules/spessasynth_core/**/*",
+      "!node_modules/stb-vorbis/**/*",
       "third_party/flp2nbs/LICENSE",
       "third_party/flp2nbs/NOTICE.txt",
       "third_party/noteblockstudio-glass/LICENSE",
@@ -83,6 +97,10 @@
       "!node_modules/scheduler/**/*",
       "third_party/minecraft-samples/NOTICE.md",
       "third_party/minecraft-samples/manifest.json"
+    ],
+    "extraResources": [
+      { "from": "tools/neonbs-mcp/dist", "to": "agent-tools/neonbs-mcp" },
+      { "from": "tools/neonbs-cli/dist", "to": "agent-tools/neonbs-cli" }
     ],
     "asarUnpack": [
       "node_modules/koffi/**/*",

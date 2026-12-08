@@ -12,11 +12,11 @@ export function constrainNoteMovement(notes: readonly Note[], tick: number, pitc
   const firstTick = notes.reduce((value, note) => Math.min(value, note.tick), Infinity);
   const low = notes.reduce((value, note) => Math.min(value, note.midi), 127);
   const high = notes.reduce((value, note) => Math.max(value, note.midi), 0);
-  return { tick: Math.max(tick, -firstTick), pitch: Math.max(-low, Math.min(127 - high, pitch)) };
+  return { tick: Math.max(Math.round(tick), -firstTick), pitch: Math.max(-low, Math.min(127 - high, pitch)) };
 }
 
 export function dragNotes(notes: readonly Note[], ids: ReadonlySet<string>, kind: 'move' | 'resize', tick: number, pitch = 0): Note[] {
-  const movement = kind === 'move' ? constrainNoteMovement(notes.filter(note => ids.has(note.id)), tick, pitch) : { tick, pitch: 0 };
+  const movement = kind === 'move' ? constrainNoteMovement(notes.filter(note => ids.has(note.id)), tick, pitch) : { tick: Math.round(tick), pitch: 0 };
   return notes.map(note => ids.has(note.id) ? kind === 'move'
     ? { ...note, tick: note.tick + movement.tick, midi: note.midi + movement.pitch }
     : { ...note, duration: Math.max(1, note.duration + movement.tick) }
@@ -28,7 +28,7 @@ export const noteResizeHandleWidth = (width: number): number => Math.min(7, Math
 
 export function dragPlacedNote(note: Note, preset: ShortcutPreset, tick: number, pitch: number, extensionEnd: number): Note {
   return preset === 'fl' ? dragNotes([note], new Set([note.id]), 'move', tick, pitch)[0]
-    : { ...note, duration: Math.max(note.duration, extensionEnd - note.tick) };
+    : { ...note, duration: Math.max(note.duration, Math.round(extensionEnd) - note.tick) };
 }
 
 /** Only an uncropped source end follows new content; an explicitly set playback border stays put. */
@@ -40,6 +40,7 @@ export function growEditedPattern(project: MeterProject, region: Region, pattern
 }
 
 export function planRegionTrim(region: Region, sourceLength: number, edge: 'start' | 'end', projectTick: number): { region: Region; prepend: number } {
+  projectTick = Math.round(projectTick);
   if (edge === 'end') return { region: { ...region, length: Math.max(1, projectTick - region.start) }, prepend: 0 };
   const end = region.start + region.length, start = Math.max(0, Math.min(end - 1, projectTick));
   const desiredOffset = region.offset + start - region.start;

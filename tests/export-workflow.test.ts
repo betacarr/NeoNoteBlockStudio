@@ -281,7 +281,7 @@ describe('Automatic NBS presets, exact saved output and draft boundaries', () =>
     { preset: 'bpm-5' as const, ticks: [1, 1, 3] },
   ])('floors non-divisible source positions on the fixed $preset grid without an automatic multiplier', async ({ preset, ticks }) => {
     const test = fixture('nbs'); test.functions().changeExportOptions({ nbsTempoPreset: preset });
-    test.project.patterns[0].notes = [59.999, 60, 130].map((tick, index) => newNote(tick, 66 + index, 1)); const before = structuredClone(test.project);
+    test.project.patterns[0].notes = [59, 60, 130].map((tick, index) => newNote(tick, 66 + index, 1)); const before = structuredClone(test.project);
     await test.functions().finishExport(); const actual = readNbs(test.state.prepared!.bytes);
     expect(actual.music.map(note => [note.tick, note.key])).toEqual(ticks.map((tick, index) => [tick, 45 + index])); expect(actual.song.getTempo()).toBe(preset === 'bpm-7.5' ? 16 : 24);
     expect(actual.functions).toEqual([]); expect(test.saveFile).toHaveBeenCalledOnce(); expect(test.project).toEqual(before);

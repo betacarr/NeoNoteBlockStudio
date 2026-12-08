@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -102,7 +103,7 @@ function fixture() {
       flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setEditorDocumentKey: vi.fn(), setPianoViewRequest: vi.fn(),
       library: undefined, setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(), window: {},
     };
-    const api = Function(...Object.keys(scope), `${code}\nreturn {selectionSnapshot,restoreSelection,selectRegion,selectRegionGroup,selectTrack,selectAllInEditor,filterInstruments,changeRegionGroup,changeRegion,trimCurrentRegion,renameCurrentRegion,commitRegionLength,commit,undo,redo,duplicate,duplicateCurrentRegion,deleteSelection,copyNotes,cutNotes,pasteNotes,addTrack,createRegion,adopt,regionGroupProblem,regionSplitProblem};`)(...Object.values(scope)) as Commands;
+    const api = appCallback(scope, `${code}\nreturn {selectionSnapshot,restoreSelection,selectRegion,selectRegionGroup,selectTrack,selectAllInEditor,filterInstruments,changeRegionGroup,changeRegion,trimCurrentRegion,renameCurrentRegion,commitRegionLength,commit,undo,redo,duplicate,duplicateCurrentRegion,deleteSelection,copyNotes,cutNotes,pasteNotes,addTrack,createRegion,adopt,regionGroupProblem,regionSplitProblem};`) as Commands;
     const groupIssue = api.regionGroupProblem(project, state.selectedRegions, state.instrumentFilter);
     const visible = new Set(filterTracks(project.tracks, state.instrumentFilter).map(track => track.id));
     const uiScope = { ...scope, ...api, element, CommitNumberInput: NumberInput, CommitTextInput: NumberInput, Copy: () => null, Repeat: () => null,
@@ -191,7 +192,7 @@ describe('App batch commands, context menus and complete-project persistence', (
     expect(t.state.selectedRegions).toEqual(new Set(copies.map(item => item.id))); expect(t.state.selectedRegion).toBe(copies[1].id); expect(t.state.selectedTrack).toBe('track-1');
     const [a, b] = copies.map(item => next.patterns.find(pattern => pattern.id === item.patternId)!);
     expect(a.id).not.toBe(b.id); expect(a.id).not.toBe('pattern-0'); expect(a.notes[0].id).not.toBe(b.notes[0].id);
-    expect(a.notes[0]).toMatchObject({ tick: 60, duration: 91.5, midi: 60, velocity: .73, pan: -.25, detune: 9.125, height: .5, midiSource: original.patterns[0].notes[0].midiSource });
+    expect(a.notes[0]).toMatchObject({ tick: 60, duration: 92, midi: 60, velocity: .73, pan: -.25, detune: 9.125, height: .5, midiSource: original.patterns[0].notes[0].midiSource });
     expect(a.midiEvents![0].id).not.toBe(b.midiEvents![0].id); expect(a.midiEvents![0].event).toEqual(original.patterns[0].midiEvents![0].event);
     const messageA = a.midiEvents![0].event, messageB = b.midiEvents![0].event;
     expect(messageA).not.toBe(original.patterns[0].midiEvents![0].event);

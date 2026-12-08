@@ -17,6 +17,9 @@ try{
   const page=await desktop.firstWindow();page.setDefaultTimeout(12000);page.on('pageerror',e=>report.errors.push(e.message));
   assert.equal(await desktop.evaluate(({app})=>app.getPath('userData')),profile);
   await page.waitForFunction(()=>document.querySelectorAll('.sample-dot.loaded').length>=16);
+  await page.getByRole('button',{name:'新建工程',exact:true}).click();
+  await page.getByRole('menuitem',{name:'帮助',exact:true}).click();
+  await page.getByRole('menuitem',{name:'打开示例工程 · 欢乐颂'}).click();
   report.renderer=await page.locator('script[type=module]').getAttribute('src');
   report.runtime=await desktop.evaluate(()=>({electron:process.versions.electron,chromium:process.versions.chrome,platform:process.platform}));
   const shot=async name=>{const file=path.join(root,`${name}.png`);await page.screenshot({path:file});report.screenshots.push(file);return file;};

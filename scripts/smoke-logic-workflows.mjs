@@ -87,7 +87,7 @@ try {
   await page.getByRole('button', { name: '编辑速度与拍号', exact: true }).click();
   assert(await page.evaluate(() => !!document.activeElement.closest('[role=dialog]')));
   for (let i = 0; i < 8; i++) { await page.keyboard.press(i % 2 ? 'Tab' : 'Shift+Tab'); assert(await page.evaluate(() => !!document.activeElement.closest('[role=dialog]'))); }
-  assert(await page.locator('.control-bar').evaluate(element => element.inert));
+  assert(await page.locator('.control-bar').evaluate(element => !!element.closest('[inert]') && element.checkVisibility()));
   await page.keyboard.press('Escape'); assert.equal(await page.getByRole('dialog').count(), 0); assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), '编辑速度与拍号');
   passed('Modal focus, inert background, Tab and restoration');
 

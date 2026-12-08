@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -130,7 +131,7 @@ function fixture(initial = sourceProject()) {
       flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setPianoViewRequest: vi.fn(), library: undefined,
       setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(), window: {},
     };
-    const api = Function(...Object.keys(scope), `${callbacks}\nreturn {${exports}};`)(...Object.values(scope)) as Api;
+    const api = appCallback(scope, `${callbacks}\nreturn {${exports}};`) as Api;
     const regionGroupIssue = api.regionGroupProblem(project, state.selectedRegions, state.instrumentFilter), regionCopyIssue = api.regionGroupProblem(project, state.selectedRegions, state.instrumentFilter, true);
     const regionPasteTargetIssue = track?.locked ? '目标轨道已锁定' : state.instrumentFilter && track && track.instrumentId !== state.instrumentFilter ? '目标轨道被筛选隐藏' : '';
     const uiScope = { ...scope, ...api, bindings: {}, visibleRegionIds: new Set(), canEditSelection: state.focus === 'piano' && canEditSelectedNotes(track, pattern, state.selectedNotes),

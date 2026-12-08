@@ -1,6 +1,7 @@
 import { NBSX_SAVE_TIMESTAMP, sizeBudget } from './clipboard-resources';
 import { MAX_PROJECT_TICK } from './expansion';
-import { uid, validateProject } from './project';
+import { idAllocator } from './session/identity';
+import { validateProject } from './project';
 import type { Pattern, Project, Region } from './types';
 
 export type RegionSplitInspection = { ok: true; count: number } | { ok: false; reason: string };
@@ -42,6 +43,7 @@ function assertBudget(project: Project, cuts: readonly Cut[] = [], clones: reado
 function plan(project: Project, ids: ReadonlySet<string>, tick: number, visibleTrackIds?: ReadonlySet<string>): Plan {
   try {
     if (!Number.isFinite(tick) || tick < 0 || tick > MAX_PROJECT_TICK) return { ok: false, reason: '播放头位置超过工程时间范围。' };
+    tick = Math.round(tick);
     if (!ids.size) return { ok: false, reason: '请选择需要拆分的片段。' };
     validateProject(project);
     const regions = project.regions.filter(region => ids.has(region.id));
@@ -81,10 +83,7 @@ export function inspectRegionSplit(project: Project, ids: ReadonlySet<string>, t
 /** Atomic draft mutation: full independent sources, unchanged note durations/routes. */
 export function splitRegionGroup(project: Project, ids: ReadonlySet<string>, tick: number, visibleTrackIds?: ReadonlySet<string>): RegionSplitResult | undefined {
   const result = plan(project, ids, tick, visibleTrackIds); if (!result.ok) return;
-  const used = new Set<string>([project.id]);
-  for (const list of [project.tracks, project.regions, project.patterns, project.instruments, project.assets, project.midi?.conductor ?? []]) for (const item of list) used.add(item.id);
-  for (const pattern of project.patterns) { for (const note of pattern.notes) used.add(note.id); for (const event of pattern.midiEvents ?? []) used.add(event.id); }
-  const freshId = () => { let id: string; do { id = uid(); } while (used.has(id)); used.add(id); return id; };
+  const freshId = idAllocator(project);
   const clonePattern = (pattern: Pattern): Pattern => ({ ...pattern, id: freshId(),
     notes: pattern.notes.map(note => ({ ...note, id: freshId(), ...(note.midiSource ? { midiSource: { ...note.midiSource } } : {}) })),
     ...(pattern.midiEvents ? { midiEvents: pattern.midiEvents.map(item => ({ ...item, id: freshId(), event: { ...item.event, ...('data' in item.event ? { data: Array.from(item.event.data) } : {}) } })) } : {}) });

@@ -84,7 +84,11 @@ function fixture(project = projectFixture(), overrides: Partial<MixerProps> = {}
         hasPointerCapture: (pointer: number) => captures.has(pointer), setPointerCapture: vi.fn((pointer: number) => captures.add(pointer)),
         releasePointerCapture: vi.fn((pointer: number) => { captures.delete(pointer); target.node.props.onLostPointerCapture?.({ pointerId: pointer }); target.releaseHook?.(); }),
         captures, scrollIntoView: vi.fn(() => { throw new Error('Mixer must not scroll the page'); }),
-        closest: vi.fn((selector: string) => selector === '.center-workspace' ? workspace : null),
+        closest: vi.fn((selector: string) => {
+          if (selector === '.center-workspace') return workspace;
+          if (selector === '[data-mixer-channel-toggle]' && target.node.props['data-mixer-channel-toggle'] !== undefined) return target;
+          return null;
+        }),
         getBoundingClientRect: () => layout ? ({ top: layout.mixerTop + initialTop - workspaceTop, bottom: layout.mixerBottom + initialTop - workspaceTop, height: layout.mixerBottom - layout.mixerTop }) : ({ top: 0, bottom: 0, height: 0 }),
       }); hosts.set(path, target);
     }
@@ -100,10 +104,11 @@ function fixture(project = projectFixture(), overrides: Partial<MixerProps> = {}
     while (effects.length) effects.shift()!(); if (++attempts > 20) throw new Error('Mixer harness did not settle'); } while (dirty); return tree; };
   const elements = (node: any): Node[] => !node || typeof node !== 'object' ? [] : [node, ...(node.props?.children ?? []).flatMap(elements)];
   const text = (node: any): string => typeof node === 'string' || typeof node === 'number' ? String(node) : node && typeof node === 'object' ? (node.props?.children ?? []).map(text).join('') : '';
-  const find = (label: string) => elements(render()).find(node => node.props['aria-label'] === label)!;
-  const event = (node: Node, patch: Record<string, unknown> = {}) => ({ currentTarget: node.dom, pointerId: 7, button: 0, key: '', preventDefault: vi.fn(), stopPropagation: vi.fn(), ...patch });
+  const findRendered = (label: string) => elements(tree).find(node => node.props['aria-label'] === label)!;
+  const find = (label: string) => { render(); return findRendered(label); };
+  const event = (node: Node, patch: Record<string, unknown> = {}) => ({ target: node.dom, currentTarget: node.dom, pointerId: 7, button: 0, key: '', preventDefault: vi.fn(), stopPropagation: vi.fn(), ...patch });
   render();
-  return { props: () => props, render, find, event, iconProps, view, document, onSelect, onTrackChange, onMasterChange, onTrackPreview, onMasterPreview, mixerEvents, onInstrumentFilter, onNumberPending, workspace, workspaceWrites,
+  return { props: () => props, render, find, findRendered, flushState: () => { if (dirty) render(); }, event, iconProps, view, document, onSelect, onTrackChange, onMasterChange, onTrackPreview, onMasterPreview, mixerEvents, onInstrumentFilter, onNumberPending, workspace, workspaceWrites,
     update: (patch: Partial<MixerProps>) => { props = { ...props, ...patch }; render(); },
     elements: (node = render()) => elements(node), text: () => text(render()), strips: () => elements(render()).filter(node => node.props['data-track-id']),
     number: (label: string) => find(`${label}百分比`).props,
@@ -155,7 +160,7 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
     expect(test.number('Piano 音量')).toMatchObject({ value: 275, max: 400 }); expect(test.number('Piano 声像')).toMatchObject({ value: 12.5, min: -100, max: 100 });
     expect(test.number('总输出音量')).toMatchObject({ value: 70, min: 0, max: 200 }); expect(test.text()).toContain('8.8 dB');
     expect(test.iconProps.some(props => props.instrumentId === 'custom-one' && props.label === 'Custom sample')).toBe(true);
-    expect(test.find('选择轨道 4 Custom')).toBeDefined(); expect(test.text()).toContain('实时试听：音量、声像与 M/S 即时生效');
+    expect(test.find('选择轨道 4 Custom')).toBeDefined(); expect(test.text()).not.toContain('实时试听');
   });
 
   it('uses the actual filter while keeping master fixed, source order and a clear hidden-selection/empty result', () => {
@@ -167,10 +172,39 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
   });
 
   it('selects a different strip from its header, blank space or control focus without reselecting the active track', () => {
-    const test = fixture(), first = test.strips()[0]; first.props.onPointerDownCapture(); first.props.onFocusCapture(); test.find('选择轨道 1 Piano').props.onClick();
-    expect(test.onSelect).not.toHaveBeenCalled(); const second = test.strips()[1]; second.props.onPointerDownCapture(); test.render();
+    const test = fixture(), first = test.strips()[0]; first.props.onPointerDownCapture(test.event(first)); first.props.onFocusCapture(test.event(first)); test.find('选择轨道 1 Piano').props.onClick();
+    expect(test.onSelect).not.toHaveBeenCalled(); const second = test.strips()[1]; second.props.onPointerDownCapture(test.event(second)); test.render();
     expect(test.onSelect).toHaveBeenCalledExactlyOnceWith(test.props().project.tracks[1]); const node = test.strips()[1]; expect(node.props.className).toContain('active'); expect(node.props['aria-current']).toBe('true');
-    node.props.onFocusCapture(); expect(test.onSelect).toHaveBeenCalledOnce();
+    node.props.onFocusCapture(test.event(node)); expect(test.onSelect).toHaveBeenCalledOnce();
+    const knob = test.find('Bell 声像'), third = test.strips()[2]; third.props.onFocusCapture(test.event(knob, { currentTarget: third.dom }));
+    expect(test.onSelect).toHaveBeenLastCalledWith(test.props().project.tracks[2]);
+    test.find('选择轨道 4 Custom').props.onClick(); expect(test.onSelect).toHaveBeenLastCalledWith(test.props().project.tracks[3]);
+  });
+
+  it('keeps the editor selection when muting by pointer or soloing by keyboard on another strip', () => {
+    const test = fixture(), bass = test.strips()[1], mute = test.find('Bass 静音');
+    bass.props.onPointerDownCapture(test.event(mute, { currentTarget: bass.dom }));
+    mute.props.onPointerDown(test.event(mute));
+    bass.props.onFocusCapture(test.event(mute, { currentTarget: bass.dom }));
+    mute.props.onClick();
+    const bell = test.strips()[2], solo = test.find('Bell 独奏');
+    bell.props.onFocusCapture(test.event(solo, { currentTarget: bell.dom }));
+    solo.props.onClick();
+    expect(test.onTrackChange.mock.calls).toEqual([['track-1', { muted: true }], ['track-2', { solo: true }]]);
+    expect(test.onSelect).not.toHaveBeenCalled(); expect(test.props().selectedTrack).toBe('track-0');
+  });
+
+  it('preserves an unfinished draft when a channel toggle is attempted', () => {
+    const prepare = vi.fn(() => false), test = fixture(projectFixture(), { onPrepareChannelToggle: prepare });
+    const mute = test.find('Bass 静音'), pointer = test.event(mute);
+    mute.props.onPointerDown(pointer);
+    expect(pointer.preventDefault).toHaveBeenCalledOnce();
+    mute.props.onClick();
+    test.find('Bass 独奏').props.onClick();
+    expect(test.onTrackChange).not.toHaveBeenCalled();
+    prepare.mockReturnValue(true);
+    mute.props.onClick();
+    expect(test.onTrackChange).toHaveBeenCalledExactlyOnceWith('track-1', { muted: true });
   });
 
   it('shows real scoped meters without dimming the selected border, including an actual __master track ID', () => {
@@ -178,13 +212,54 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
     const test = fixture(project, { meters: { __master: .9, 'track-1': .4 }, masterMeter: .25 });
     expect(test.find('Piano 电平').props['aria-valuenow']).toBe(.9); expect(test.find('总输出电平').props['aria-valuenow']).toBe(.25);
     expect(test.find('Piano 电平').props.className).toContain('quiet'); expect(test.strips()[0].props.className).toBe('mixer-strip active');
-    test.update({ meterScope: 'master' }); expect(test.find('Piano 电平不可用').props.role).toBeUndefined(); expect(test.find('总输出电平').props['aria-valuenow']).toBe(.25); expect(test.text()).toContain('分轨电平不可用');
+    test.update({ meterScope: 'master' }); expect(test.find('Piano 电平不可用').props.role).toBeUndefined(); expect(test.find('总输出电平').props['aria-valuenow']).toBe(.25); expect(test.elements().find(node => node.props.className === 'mixer-toolbar')?.props.title).toBe('分轨电平不可用');
   });
 
   it('does not turn inherited meter properties into NaN styles', () => {
     const project = projectFixture(); project.tracks[0].id = '__proto__'; project.tracks[1].id = 'toString'; const test = fixture(project, { meters: {}, masterMeter: 0 });
     expect(test.find('Piano 电平不可用').props.children[0].props.style.height).toBe('0%'); expect(test.find('Bass 电平不可用').props.children[0].props.style.height).toBe('0%');
     expect(test.find('总输出电平').props['aria-valuenow']).toBe(0);
+  });
+
+  it('shows independent live and held Master peaks and clears each hold without new readings', () => {
+    vi.useFakeTimers();
+    const test = fixture(projectFixture(), { meters: {}, stereo: [.5, 0], masterMeter: .9 });
+    const left = () => test.findRendered('总输出左声道电平');
+    const right = () => test.findRendered('总输出右声道电平');
+    const marker = (meter: Node) => meter.props.children.find((child: Node) => child?.type === 'b');
+    try {
+      expect(left().props['aria-valuenow']).toBe(.5);
+      expect(right().props['aria-valuenow']).toBe(0);
+      const leftPeak = marker(left())?.props.style.bottom;
+      expect(leftPeak).toBeDefined();
+      expect(marker(right())).toBeUndefined();
+
+      vi.advanceTimersByTime(200);
+      test.update({ stereo: [.1, .25] });
+      expect(left().props['aria-valuenow']).toBe(.1);
+      expect(marker(left())?.props.style.bottom).toBe(leftPeak);
+      expect(right().props['aria-valuenow']).toBe(.25);
+      expect(marker(right())?.props.style.bottom).not.toBe(leftPeak);
+
+      vi.advanceTimersByTime(200);
+      test.update({ stereo: [0, 0] });
+      expect(left().props.children[0].props.style.height).toBe('0%');
+      expect(right().props.children[0].props.style.height).toBe('0%');
+      vi.advanceTimersByTime(499);
+      test.flushState();
+      expect(marker(left())).toBeDefined();
+      expect(marker(right())).toBeDefined();
+      vi.advanceTimersByTime(1);
+      test.flushState();
+      expect(marker(left())).toBeUndefined();
+      expect(marker(right())).toBeDefined();
+      vi.advanceTimersByTime(200);
+      test.flushState();
+      expect(marker(right())).toBeUndefined();
+    } finally {
+      test.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -293,6 +368,17 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
     viewport.scrollTop = 37; viewport.scrollLeft = 0; test.update({ selectedTrack: 'track-3' }); expect(viewport.scrollLeft).toBe(220); expect(viewport.scrollTop).toBe(37);
     viewport.scrollLeft = 0; test.update({ meters: { ...test.props().meters, 'track-0': .5 } }); expect(viewport.scrollLeft).toBe(0);
     expect(test.strips().every(node => !node.dom.scrollIntoView.mock.calls.length)).toBe(true);
+  });
+
+  it('preserves manual horizontal scroll after channel edits and reveals an explicitly reordered selection', () => {
+    const project = projectFixture(), test = fixture(project, { selectedTrack: 'track-3' });
+    const viewport = test.find('混音器轨道').dom;
+    viewport.scrollLeft = 50;
+    test.find('Piano 静音').props.onClick(); test.render();
+    expect(viewport.scrollLeft).toBe(50);
+    const current = test.props().project, tracks = [current.tracks[3], ...current.tracks.slice(0, 3)];
+    test.update({ project: { ...current, tracks } });
+    expect(viewport.scrollLeft).toBe(0);
   });
 
   it('previews master gain in gain units, commits once and only then clears its temporary value', () => {

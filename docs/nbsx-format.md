@@ -6,7 +6,9 @@ New files have `format: "nbsx"` and `version: 2`. The reader migrates version-1 
 
 ## Musical model
 
-- `ppq`: integer ticks per quarter note. MIDI import preserves its original PPQ.
+- `ppq`: integer ticks per quarter note (1–32767). MIDI import preserves its original PPQ. All stored musical positions, offsets and lengths are integer ticks. The editor rounds converted beat/second positions to the nearest tick, with ties going to the later tick. Audio sample times and BPM may use decimals.
+- Opening an older NBSX with fractional tick fields migrates them in memory at its saved PPQ. The reader rounds both ends of each note, preserves zero durations, and gives previously positive durations at least one tick. Events that fall onto the same tick can coincide.
+- When migrating a cropped region, the reader can extend its right edge to keep the last audible onset. Events formerly just outside a crop can land on that same tick. A loop keeps its starting cycle and rounded phase when the offset fits the project range. Later repetitions use the rounded period. Opening the original file leaves its bytes untouched.
 - FLP import also preserves source PPQ and note duration. Playlist regions keep their start, offset and length. Copies are independently editable when they fit within the project limits. Large arrangements can share repeated source patterns. Mixed source channels split into separate tracks.
 - `tempos`: sorted `{tick, bpm}` events, including tick zero. Seconds are calculated piecewise across tempo changes.
 - `timeSignatures`: `{tick, numerator, denominator}` events, optionally retaining MIDI metronome and thirty-second-note fields.
@@ -44,3 +46,18 @@ No redstone layout model is defined. A preview coordinate is not a physical plac
 NBS export flattens regions and loops, integrates musical tempo into absolute onset times, quantises to the chosen NBS grid, allocates extra layers for simultaneous notes and reports relevant loss, including MIDI messages and unsupported meter metadata. NBS stores neither note duration nor vertical preview position.
 
 Edited MIDI export uses SMF format 1. Editor channel splits from one source track merge back into the source stream so same-tick program/bank, SysEx and note-off order stays meaningful. Channels remain distinct, and new editor tracks create separate MIDI streams. Track names are regenerated as UTF-8, and running-status/note-off byte encodings are canonicalised. This is a semantic export; the separately archived original file provides the exact-byte copy. SMPTE timing and independent format-2 sequences are explicitly rejected on import. Per-note note-block rendering parameters remain in NBSX. See [MIDI verification](midi-interop.md).
+
+## Arrangement and audition fields in version 2
+
+All fields below are optional. Projects that omit them use the ordinary Minecraft monitor and an empty arrangement-marker lane.
+
+| Field | Representation |
+| --- | --- |
+| `markers[]` | An object with a globally unique `id`, an absolute `tick`, `name` and optional `color`. |
+| `sections[]` | A globally unique `id`, absolute `start`, positive `length`, `name`, optional `color` and optional `kind` from `intro`, `verse`, `chorus`, `bridge`, `outro`, `custom`. The end tick is exclusive. |
+| `regions[].name`, `regions[].color` | An occurrence label and an optional color override. The editor uses the source pattern name when the label is absent. |
+| `audio.previewBackend` | The project monitor, either `minecraft` or `soundfont`. |
+| `tracks[].monitor` | An override with `backend` and optional `soundfontId`, `bank` and zero-based `program`. An absent override inherits the project monitor. |
+| `tracks[].sourceProgram` | The first imported GM program for this track/channel. Percussion defaults to bank 128 on channel index 9. |
+
+Imported notes may also retain the program active at note-on in `sourceProgram`, including changes within a channel or pattern. The local library resolves a soundfont ID by SHA-256. A project contains the reference only. The track’s Minecraft instrument continues to drive game and NBS output. NBS export reports omitted markers, sections and occurrence labels. MIDI emits markers and section starts as Marker meta events, and reports unsupported arrangement fields. The desktop session owns its identifier, revision, selection and undo provenance in memory. See the [agent interface](agent-api.md).

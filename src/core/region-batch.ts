@@ -4,7 +4,7 @@ import type { Pattern, Project, Region, Track } from './types';
 
 export interface RegionMove { id: string; start: number; trackId: string }
 export type RegionGroupMovePlan = { ok: true; changes: RegionMove[]; deltaTick: number; trackDelta: number } | { ok: false; reason: string };
-const validStart = (value: number) => Number.isFinite(value) && value >= 0 && value <= MAX_PROJECT_TICK;
+const validStart = (value: number) => Number.isInteger(value) && value >= 0 && value <= MAX_PROJECT_TICK;
 
 /** Resolve the whole selection before any mutation; stale IDs never select a subset. */
 function selectedRegions(project: Project, ids: ReadonlySet<string>): { regions: Region[]; tracks: Map<string, Track>; patterns: Map<string, Pattern> } | undefined {
@@ -33,11 +33,12 @@ export function planRegionGroupMove(project: Project, ids: ReadonlySet<string>, 
   const trackDelta = targetRow - anchorRow;
   let earliest = Infinity, latest = 0;
   for (const region of regions) { earliest = Math.min(earliest, region.start); latest = Math.max(latest, region.start); }
-  const deltaTick = Math.max(-earliest, Math.min(MAX_PROJECT_TICK - latest, requestedStart - anchor.start));
+  const deltaTick = Math.max(-earliest, Math.min(MAX_PROJECT_TICK - latest, Math.round(requestedStart) - anchor.start));
   const changes: RegionMove[] = [];
   for (const region of regions) {
     const row = rows.get(region.trackId)! + trackDelta, trackId = trackOrder[row], target = tracks.get(trackId);
     if (!target || target.locked) return rejected('成组移动会超出轨道范围或进入已锁定轨道。');
+    if (target.kind === 'audio') return rejected('音符片段只能移入音符轨道。');
     const start = region.start + deltaTick;
     if (!validStart(start)) return rejected('成组移动会超出工程时间范围。');
     changes.push({ id: region.id, start, trackId });
@@ -78,7 +79,7 @@ export function applyRegionGroupMove(project: Project, changes: readonly RegionM
   let changed = false;
   for (const change of changes) {
     const region = regions.get(change.id), source = region && tracks.get(region.trackId), target = tracks.get(change.trackId), pattern = region && patterns.get(region.patternId);
-    if (!region || !source || !target || !pattern || source.locked || target.locked || !validStart(change.start)) return false;
+    if (!region || !source || !target || !pattern || source.locked || target.locked || target.kind === 'audio' || !validStart(change.start)) return false;
     if (region.start !== change.start || region.trackId !== change.trackId) changed = true;
     if (region.trackId === change.trackId) continue;
     if (!routed.has(pattern.id)) routed.set(pattern.id, pattern.notes.some(note => note.midiSource?.offSourceTrack !== undefined));

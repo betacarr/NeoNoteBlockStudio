@@ -21,6 +21,7 @@
   <a href="#formats">格式支持</a> ·
   <a href="#getting-started">快速开始</a> ·
   <a href="#documentation">使用文档</a> ·
+  <a href="docs/agent-api.md">Agent 接入与音源</a> ·
   <a href="CHANGELOG.md">变更日志</a> ·
   <a href="https://github.com/betacarr/NeoNoteBlockStudio/issues">问题反馈</a>
 </p>
@@ -83,11 +84,11 @@
 
 | 下载 | 适合谁 |
 | --- | --- |
-| **[Windows x64 安装版](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.59/NeoNBS-0.1.59-x64-setup.exe)** | 推荐。按向导安装，通过开始菜单打开 NeoNBS，可关联 NBSX 工程。 |
-| [Windows x64 便携版](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.59/NeoNBS-0.1.59-x64-portable.exe) | 直接启动，适合不需要安装向导的场景。 |
-| [macOS Apple Silicon DMG](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.59/NeoNBS-0.1.59-mac-arm64.dmg) | M 系列 Mac，macOS 13+。 |
-| [macOS Intel DMG](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.59/NeoNBS-0.1.59-mac-x64.dmg) | Intel Mac，macOS 13+。 |
-| [SHA-256 校验值](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.59/SHA256SUMS.txt) | 核对下载文件。 |
+| **[Windows x64 安装版](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/NeoNBS-0.2.0-x64-setup.exe)** | 推荐。按向导安装，通过开始菜单打开 NeoNBS，可关联 NBSX 工程。 |
+| [Windows x64 便携版](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/NeoNBS-0.2.0-x64-portable.exe) | 直接启动，适合不需要安装向导的场景。 |
+| [macOS Apple Silicon DMG](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/NeoNBS-0.2.0-mac-arm64.dmg) | M 系列 Mac，macOS 13+。 |
+| [macOS Intel DMG](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/NeoNBS-0.2.0-mac-x64.dmg) | Intel Mac，macOS 13+。 |
+| [SHA-256 校验值](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/SHA256SUMS.txt) | 核对下载文件。 |
 
 下载安装版后运行向导，启动 NeoNBS；默认音色加载后即可导入 MIDI 并播放。需要核对特定游戏版本时，再到「设置 → 声音与资源」选择自己的 Minecraft 实例。具体步骤见 [图文上手](docs/quick-start.md)。
 

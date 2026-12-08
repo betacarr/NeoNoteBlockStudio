@@ -20,7 +20,7 @@ for (const arch of new Set(architectures)) {
   // Never reuse the host's arm64 Electron for an Intel-labelled package.
   const destination = await installElectron({ platform: 'darwin', arch, destination: path.resolve('.local', `electron-darwin-${arch}`) });
   const native = await installMacNative(arch);
-  await build({ mac: [], [arch]: true, publish: 'never', config: { electronDist: destination, files: [...metadata.build.files, '!node_modules/@koromix/**/*'], extraResources: [
+  await build({ mac: [], [arch]: true, publish: 'never', config: { electronDist: destination, files: [...metadata.build.files, '!node_modules/@koromix/**/*'], extraResources: [...metadata.build.extraResources,
     { from: native, to: 'koffi', filter: ['**/*'] },
     { from: path.join(destination, 'LICENSE'), to: 'LICENSE.electron.txt' },
     { from: path.join(destination, 'LICENSES.chromium.html'), to: 'LICENSES.chromium.html' },
