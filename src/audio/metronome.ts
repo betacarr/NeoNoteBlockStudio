@@ -25,6 +25,13 @@ export function nextMetronomeClick(meter: MeterMap, clock: TransportClock, from:
   return find(offset, Math.max(start, from - offset)) ?? (loop ? find(offset + period, start) : undefined);
 }
 
+// Keep clicks on the Web Audio clock through multi-second renderer stalls
+// observed on cold Rosetta launches. All queued clicks can be
+// cancelled immediately when the transport, meter or enable state changes.
+const clickLookaheadSeconds = 8;
+const maxQueuedClicks = 96;
+const minimumClickSpacing = .025;
+
 /** Monitor clicks use their own live output and never enter an offline render. */
 export class PlaybackMetronome {
   private enabled = false;
@@ -58,26 +65,53 @@ export class PlaybackMetronome {
     this.next = 0;
   }
 
+  /** New playback only. Share one start time with the rest of the audio graph,
+   * after cold Web Audio node creation, even if that took longer than the lead. */
+  start(context: AudioContext, project: MeterProject, transport: Omit<TransportClock, 'startedAt'>, lead: number) {
+    const clock = { ...transport, startedAt: context.currentTime + lead };
+    this.configure(project, clock);
+    if (this.enabled) {
+      const meter = this.meter ??= createMeterMap(project);
+      const first = nextMetronomeClick(meter, clock, clock.from);
+      if (first && first.at <= clock.from + clickLookaheadSeconds) {
+        this.schedule(context, first, clock, lead);
+      }
+    }
+    return clock;
+  }
+
+  private schedule(context: AudioContext, click: Click, clock: TransportClock, startupLead?: number) {
+    const voice = context.createOscillator(), envelope = context.createGain();
+    voice.type = 'sine';
+    voice.frequency.value = click.accent ? 1500 : 1000;
+    voice.connect(envelope); envelope.connect(context.destination);
+    voice.onended = () => { this.voices.delete(voice); voice.disconnect(); envelope.disconnect(); };
+    this.next = click.at + Math.max(minimumClickSpacing, 2 * timeTolerance(click.at));
+    const now = context.currentTime;
+    if (startupLead !== undefined) clock.startedAt = now + startupLead;
+    const when = clock.startedAt + (click.at - clock.from);
+    // Expired beats must not pile up on the next beat after a renderer stall.
+    if (now > when + timeTolerance(when)) {
+      voice.disconnect(); envelope.disconnect();
+      return;
+    }
+    envelope.gain.setValueAtTime(click.accent ? .16 : .09, when);
+    envelope.gain.exponentialRampToValueAtTime(.001, when + .023);
+    this.voices.add(voice);
+    voice.start(when); voice.stop(when + .024);
+  }
+
   pump(context: AudioContext) {
     const { clock, project } = this;
     if (!this.enabled || !clock || !project) return;
     const meter = this.meter ??= createMeterMap(project);
-    const now = context.currentTime - clock.startedAt + clock.from;
-    for (;;) {
+    // Freeze the horizon and bound node allocation even for very short loops.
+    const horizon = context.currentTime - clock.startedAt + clock.from + clickLookaheadSeconds;
+    while (this.voices.size < maxQueuedClicks) {
+      const now = context.currentTime - clock.startedAt + clock.from;
       const click = nextMetronomeClick(meter, clock, Math.max(this.next, now, clock.from));
-      if (!click || click.at > now + .15) return;
-      // Extremely dense imported grids cannot stack hundreds of overlapping clicks.
-      this.next = click.at + Math.max(.025, 2 * timeTolerance(click.at));
-      const when = Math.max(context.currentTime, clock.startedAt + click.at - clock.from);
-      const voice = context.createOscillator(), envelope = context.createGain();
-      voice.type = 'sine';
-      voice.frequency.value = click.accent ? 1500 : 1000;
-      envelope.gain.setValueAtTime(click.accent ? .16 : .09, when);
-      envelope.gain.exponentialRampToValueAtTime(.001, when + .023);
-      voice.connect(envelope); envelope.connect(context.destination);
-      this.voices.add(voice);
-      voice.onended = () => { this.voices.delete(voice); voice.disconnect(); envelope.disconnect(); };
-      voice.start(when); voice.stop(when + .024);
+      if (!click || click.at > horizon) return;
+      this.schedule(context, click, clock);
     }
   }
 }

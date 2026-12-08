@@ -61,12 +61,15 @@ const closeWindow = async () => {
     setImmediate(() => target.close());
   });
   await closed;
-  assert.equal(await desktop.evaluate(async ({ BrowserWindow }) => {
-    // CDP reports the renderer closed before Cocoa has always finished tearing
-    // down its BrowserWindow, especially during Rosetta translation.
-    for (let i = 0; i < 100 && BrowserWindow.getAllWindows().length; i++) await new Promise(resolve => setTimeout(resolve, 25));
-    return BrowserWindow.getAllWindows().length;
-  }), 0);
+  // Cocoa may outlive the renderer. Poll from the native test process so
+  // teardown does not depend on timers in the translated Electron main loop.
+  const countWindows = () => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+  let remaining = await countWindows();
+  for (let i = 0; i < 100 && remaining; i++) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    remaining = await countWindows();
+  }
+  assert.equal(remaining, 0);
   assert.equal(exited, false);
 };
 try {
@@ -79,9 +82,56 @@ try {
   // Loop the short fixture so a cold Rosetta translation cannot finish the
   // entire song between Play and the first UI observation.
   await menu('播放', '循环播放工程');
+  // Observe Web Audio scheduling on the same muted loop, including two bar
+  // boundaries. A working toggle alone cannot detect a skipped or doubled beat.
+  const metronome = page.getByRole('button', { name: '节拍器', exact: true });
+  await page.evaluate(() => {
+    const proto = OscillatorNode.prototype;
+    const start = proto.start, clicks = [];
+    window.__macMetronome = {
+      elapsed: () => clicks.filter(({ voice, when }) => voice.context.currentTime >= when)
+        .map(({ when, hz }) => ({ when, hz })),
+      restore: () => { proto.start = start; },
+    };
+    proto.start = function (when) {
+      const result = start.apply(this, arguments);
+      const hz = this.frequency.value;
+      if (hz === 1000 || hz === 1500) {
+        const click = { voice: this, when, hz };
+        clicks.push(click);
+        const stop = this.stop;
+        this.stop = function (at = 0) {
+          const result = stop.call(this, at);
+          if (Math.max(at, this.context.currentTime) <= when && clicks.includes(click)) {
+            clicks.splice(clicks.indexOf(click), 1);
+          }
+          return result;
+        };
+      }
+      return result;
+    };
+  });
+  await metronome.click();
+  assert.equal(await metronome.getAttribute('aria-pressed'), 'true');
   await page.getByRole('button', { name: '播放', exact: true }).first().click();
   await page.getByRole('button', { name: '暂停', exact: true }).waitFor();
   await page.waitForFunction(() => !document.querySelector('.position strong').textContent.includes('1.1.00'));
+  await page.waitForFunction(() => window.__macMetronome.elapsed().length >= 9);
+  const clicks = await page.evaluate(() => {
+    const { elapsed, restore } = window.__macMetronome;
+    restore();
+    delete window.__macMetronome;
+    return elapsed().slice(0, 9);
+  });
+  console.log('Metronome scheduling', JSON.stringify(clicks));
+  const secondsPerBeat = 60 / fixture.tempos[0].bpm;
+  for (const [i, click] of clicks.entries()) {
+    assert.equal(click.hz, i % 4 === 0 ? 1500 : 1000, 'Unexpected accent at beat ' + (i + 1));
+    assert(Math.abs(click.when - clicks[0].when - i * secondsPerBeat) < .005, 'Off-grid click at beat ' + (i + 1));
+  }
+  await metronome.click();
+  assert.equal(await metronome.getAttribute('aria-pressed'), 'false');
+  record('nine consecutive metronome clicks maintain 4/4 accents and spacing across loops');
   await page.getByRole('button', { name: '暂停', exact: true }).click();
   await menu('播放', '循环播放工程');
   record('embedded synthetic WAV decodes; realtime transport advances and pauses');

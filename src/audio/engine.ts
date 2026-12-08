@@ -400,7 +400,10 @@ export class AudioEngine {
     const when = context.currentTime + .005;
     for (const note of plan.notes) this.schedule(context, project, note, when + timing.seconds(note.absoluteTick), this.sources);
   }
-  setMetronome(enabled: boolean) { this.metronome.setEnabled(enabled); }
+  setMetronome(enabled: boolean) {
+    this.metronome.setEnabled(enabled);
+    if (enabled && this.playing && this.context) this.metronome.pump(this.context);
+  }
   async play(project: Project, fromTick: number, loop = false, cycle?: CycleRange) {
     const range = loop && cycle ? validateCycleRange(cycle) : undefined;
     this.stop();
@@ -416,15 +419,17 @@ export class AudioEngine {
     const endTick = range?.end ?? playbackEndTick(project, reference?.duration), start = timing.seconds(range?.start ?? 0), end = timing.seconds(endTick), period = end - start;
     if (!Number.isFinite(period) || period <= 0) throw new Error('工程播放周期无效。');
     const plan = monitorNoteEvents(project, true), events = eventsInCycle(plan.notes, range); this.renderDiagnostics = plan.diagnostics;
-    this.startSeconds = Math.max(0, range ? timing.seconds(cycleSeekTick(fromTick, range)) : loop ? timing.seconds(fromTick) % end : timing.seconds(fromTick)); this.startedAt = ctx.currentTime + 0.05;
+    this.startSeconds = Math.max(0, range ? timing.seconds(cycleSeekTick(fromTick, range)) : loop ? timing.seconds(fromTick) % end : timing.seconds(fromTick));
     const solo = project.tracks.some(track => track.solo), audible = new Set(project.tracks.filter(track => !track.muted && (!solo || track.solo)).map(track => track.id));
     const missing = [...new Set(events.filter(n => audible.has(n.trackId) && n.gain > 0 && !this.usesGm(project,n) && !this.bufferFor(n.effectiveInstrument)).map(n => project.instruments.find(i => i.id === n.effectiveInstrument)?.name ?? n.effectiveInstrument))];
     if (missing.length) throw new Error(`缺少采样：${missing.join('、')}。请加载对应版本的资源。`);
     if(loop)assertPlaybackLoopPeriod(period);
     const queue = new NoteOccurrenceQueue(events.map(note => timing.seconds(note.absoluteTick)), period, loop, this.startSeconds);
+    // Anchor the transport after validation and prime the downbeat before
+    // reference and timeline setup can consume the startup lead time.
+    this.clock = this.metronome.start(ctx, project, { timing, from: this.startSeconds, endTick, loop, startTick: range?.start }, .05);
+    this.startedAt = this.clock.startedAt;
     this.playing = true;
-    this.clock = { timing, startedAt: this.startedAt, from: this.startSeconds, endTick, loop, startTick: range?.start };
-    this.metronome.configure(project, this.clock);
     const live: LivePlayback = { project, events, queue, start, end, period, endTick, loop, cycle: range, reference, scheduleReference: () => {}, pump: () => {}, epoch };
     this.live = live;
     this.requestedLiveProject = project;
@@ -625,15 +630,14 @@ export class AudioEngine {
     if (range) { source.loop = true; source.loopStart = startSeconds; source.loopEnd = end; }
     else if (loopStart !== undefined && loopEnd !== undefined) { source.loop = true; source.loopStart = loopStart; source.loopEnd = loopEnd; }
     const from = Math.max(0, range ? timing.seconds(cycleSeekTick(fromTick, range)) : source.loop ? timing.seconds(fromTick) % period : Math.min(buffer.duration - 1 / buffer.sampleRate, timing.seconds(fromTick)));
-    const start = context.currentTime + .03;
+    this.clock = this.metronome.start(context, project, { timing, from, endTick, loop: source.loop, startTick: range?.start }, .03);
+    const start = this.clock.startedAt;
     // Start in the cold first cycle. The later loop range retains the rendered
     // preceding cycles' sample tails without inventing a previous cycle at start.
     source.start(start, from); this.sources.add(source); this.playing = true;
-    this.clock = { timing, startedAt: start, from, endTick, loop: source.loop, startTick: range?.start };
-    const scheduleReference = this.scheduleReference(project, reference, start, from, source.loop, end, startSeconds);
-    this.metronome.configure(project, this.clock);
-    const pump = () => { scheduleReference(); this.metronome.pump(context); this.onPosition?.(this.position()!.tick); };
     this.metronome.pump(context);
+    const scheduleReference = this.scheduleReference(project, reference, start, from, source.loop, end, startSeconds);
+    const pump = () => { scheduleReference(); this.metronome.pump(context); this.onPosition?.(this.position()!.tick); };
     this.interval = setInterval(pump, 25);
     source.onended = () => { if (this.sources.has(source)) { this.sources.delete(source); this.onEnded?.(); this.stop(); } source.disconnect(); };
     return true;
