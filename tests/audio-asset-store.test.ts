@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest';
-import { mkdtemp,writeFile,readFile,rename,open,mkdir,stat,symlink,rm } from 'node:fs/promises';
+import { mkdtemp,writeFile,readFile,rename,open,mkdir,stat,realpath,rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { AudioAssetStore } from '../electron/audio-asset-store';
@@ -20,7 +20,8 @@ describe('project-adjacent audio asset store',()=>{
  it('streams range/HEAD through owner capability and revokes it',async()=>{
   const{root,store}=await fixture();try{
    const source=path.join(root,'source.wav'),meta=await wav(source),descriptor=await store.register(1,source,meta);
-   await expect(store.inputPath(2,descriptor)).rejects.toThrow('获准');expect(await store.inputPath(1,descriptor)).toBe(source);
+   await expect(store.inputPath(2,descriptor)).rejects.toThrow('获准');
+   expect(await store.inputPath(1,descriptor)).toBe(await realpath(source));
    await expect(store.resolve(2,descriptor)).rejects.toThrow('获准');const url=await store.resolve(1,descriptor);
    const response=await store.response(new Request(url,{headers:{Range:'bytes=0-3'}}));expect(response?.status).toBe(206);expect(await response?.text()).toBe('RIFF');
    expect((await store.response(new Request(url,{method:'HEAD'})))?.headers.get('content-length')).toBe(String(descriptor.bytes));

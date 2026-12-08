@@ -50,3 +50,39 @@ it('kills FFmpeg if its stdout exceeds the compressed output cap', async () => {
   await expect(result).rejects.toThrow('超过 32 MiB');
   expect(child.kill).toHaveBeenCalledOnce();
 });
+
+it('retries a missing libvorbis encoder with native stereo Vorbis and the original WAV', async () => {
+  const first = mockEncoder(), second = mockEncoder();
+  const wav = Uint8Array.of(1, 2, 3);
+  const result = encodeReview(wav, 'ogg', new AbortController().signal);
+  expect(vi.mocked(spawn).mock.calls[0][1]).toContain('libvorbis');
+  first.stderr.emit('data', Buffer.from("Unknown encoder 'libvorbis'"));
+  first.emit('close', 8);
+  await Promise.resolve();
+  expect(vi.mocked(spawn).mock.calls[1][1]).toEqual(expect.arrayContaining(['vorbis', '-strict', 'experimental', '-ac', '2']));
+  expect(second.stdin.end).toHaveBeenCalledWith(wav);
+  second.stdout.emit('data', Buffer.from('encoded'));
+  second.emit('close', 0);
+  await expect(result).resolves.toEqual(Buffer.from('encoded'));
+});
+
+it('preserves other encoder errors without retrying', async () => {
+  const child = mockEncoder();
+  const result = encodeReview(new Uint8Array(), 'ogg', new AbortController().signal);
+  child.stderr.emit('data', Buffer.from('Invalid data found when processing input'));
+  child.emit('close', 1);
+  await expect(result).rejects.toThrow('Invalid data');
+  expect(spawn).toHaveBeenCalledOnce();
+});
+
+it('shares one time budget across both Vorbis encoders', async () => {
+  vi.useFakeTimers();
+  const first = mockEncoder(), second = mockEncoder();
+  const result = expect(encodeReview(new Uint8Array(), 'ogg', new AbortController().signal)).rejects.toThrow('编码超时');
+  await vi.advanceTimersByTimeAsync(100_000);
+  first.stderr.emit('data', Buffer.from("Unknown encoder 'libvorbis'"));
+  first.emit('close', 8);
+  await vi.advanceTimersByTimeAsync(20_000);
+  await result;
+  expect(second.kill).toHaveBeenCalledOnce();
+});

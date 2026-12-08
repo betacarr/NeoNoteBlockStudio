@@ -27,6 +27,7 @@ import { applicationMenu } from './menu';
 import { APP_NAME } from '../src/core/app-identity';
 import { FileDiagnostics } from './diagnostics';
 import { diagnosticArchive } from './diagnostic-archive';
+import { DiagnosticSnapshotCapture } from './diagnostic-capture';
 import { normalizeDiagnostic, RENDERER_DIAGNOSTIC_EVENTS, type DiagnosticExportResult } from '../src/core/diagnostics';
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'nbsx', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -297,10 +298,11 @@ async function writeStudioFile(target:string,bytes:Uint8Array,check=()=>{}) {
 }
 function setupHandlers() {
   agent=registerAgent({profile:app.getPath('userData'),window:()=>window,files:permittedFiles,handle,save:writeStudioFile,sidecar:(file,bytes)=>audioAssets.prepareProjectSave(window!.webContents.id,file,bytes),registerSaved:(file,bytes)=>audioAssets.registerProject(window!.webContents.id,file,bytes)});
-  handle('diagnostics:record', async input => {
+  handle('diagnostics:record', async (input, requestId) => {
     const value = normalizeDiagnostic(input);
+    if (value?.event === 'audio.snapshot' && !diagnosticCapture.accepts(requestId)) return false;
     const stored = !!value && RENDERER_DIAGNOSTIC_EVENTS.has(value.event) && !!diagnostics?.log(value);
-    if (stored && value?.event === 'audio.snapshot') diagnosticSnapshotWaiter?.();
+    if (stored && value?.event === 'audio.snapshot') diagnosticCapture.acknowledge(requestId);
     return stored;
   });
   handle('diagnostics:export', exportDiagnostics);
@@ -440,15 +442,10 @@ function setupHandlers() {
   });
 }
 let exportingDiagnostics = false;
-let diagnosticSnapshotWaiter: (() => void) | undefined;
+const diagnosticCapture = new DiagnosticSnapshotCapture();
 async function captureAudioDiagnosticState() {
   if (!window || window.isDestroyed() || window.webContents.isCrashed()) return false;
-  return new Promise<boolean>(resolve => {
-    const finish = (captured: boolean) => { clearTimeout(timer); diagnosticSnapshotWaiter = undefined; resolve(captured); };
-    const timer = setTimeout(() => finish(false), 300);
-    diagnosticSnapshotWaiter = () => finish(true);
-    try { window!.webContents.send('diagnostics:capture'); } catch { finish(false); }
-  });
+  return diagnosticCapture.capture(requestId => window!.webContents.send('diagnostics:capture', requestId));
 }
 async function exportDiagnostics(): Promise<DiagnosticExportResult> {
   if (!diagnostics || exportingDiagnostics) return { status: 'canceled' };

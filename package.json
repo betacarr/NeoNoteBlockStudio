@@ -7,7 +7,7 @@
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
-    "postinstall": "node scripts/install-electron.mjs",
+    "postinstall": "node scripts/prepare-node-gyp.mjs && node scripts/install-electron.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build && node scripts/build-electron.mjs && npm run build:agent",
@@ -63,6 +63,11 @@
     "typescript": "7.0.2",
     "vite": "8.3.5",
     "vitest": "5.0.5"
+  },
+  "overrides": {
+    "tar": "8.1.5",
+    "minimatch@>=7": "11.0.11",
+    "@electron/asar": "4.3.4"
   },
   "build": {
     "appId": "studio.exnoteblock.desktop",

@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
+import { ffmpegExecutable } from '../electron/agent-audio-encode.ts';
 import { _electron as electron } from 'playwright';
 import { ResourceUpdatedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { BasicInstrument, BasicPreset, BasicSample, BasicSoundBank, SpessaLog } from 'spessasynth_core';
@@ -22,6 +23,7 @@ const packaged = process.argv.includes('--packaged')
   : undefined;
 const app = await electron.launch({
   executablePath: packaged,
+  timeout: 120000,
   args: [...(packaged ? [] : ['.']), '--mute-audio', '--user-data-dir=' + profile],
   env,
 });
@@ -38,7 +40,21 @@ async function client() {
   await c.connect(new StdioClientTransport({ command: process.execPath, args: [mcp, '--profile', profile] }));
   return c;
 }
-const call = async (c, name, args = {}) => (await c.callTool({ name, arguments: args })).structuredContent;
+const call = async (c, name, args = {}) => {
+  // The editor allows 180 s for rendering and the MCP bridge waits 185 s.
+  // Leave non-render calls on the SDK's normal timeout.
+  const render = name === 'neonbs_render_audio' || name === 'neonbs_render_stems';
+  const start = Date.now();
+  try {
+    const response = await c.callTool({ name, arguments: args }, undefined, render ? { timeout: 190000 } : undefined);
+    return response.structuredContent;
+  } catch (error) {
+    console.error(name, 'failed after', Date.now() - start, 'ms');
+    throw error;
+  } finally {
+    if (render) console.log(name, args.engine ?? 'project', Date.now() - start, 'ms');
+  }
+};
 const ok = async (c, name, args = {}) => {
   const r = await call(c, name, args);
   assert.ok(r?.ok, JSON.stringify(r));
@@ -49,7 +65,8 @@ try {
   const page = await app.firstWindow(),
     errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.getByRole('button', { name: '新建工程', exact: true }).click();
+  // Cold Rosetta translation can delay the first workspace paint.
+  await page.getByRole('button', { name: '新建工程', exact: true }).click({ timeout: 60000 });
   await page.getByRole('menuitem', { name: '帮助', exact: true }).click();
   await page.getByRole('menuitem', { name: '打开示例工程 · 欢乐颂' }).click();
   const a = await client();
@@ -153,7 +170,10 @@ try {
       const r = (await ok(a, 'neonbs_render_audio', { ...ctx(), range, format, name: 'test.' + format })).results[0];
       const result = (await a.readResource({ uri: r.uri })).contents[0];
       assert.equal(result.mimeType, mime);
-      assert.deepEqual(Buffer.from(result.blob, 'base64'), await readFile(r.path));
+      const encoded = await readFile(r.path);
+      assert.deepEqual(Buffer.from(result.blob, 'base64'), encoded);
+      if (format === 'ogg') assertVorbis(encoded, 2);
+      await run(ffmpegExecutable(), ['-nostdin', '-v', 'error', '-xerror', '-i', r.path, '-f', 'null', '-']);
     }
   }
   const sampleHash = (data) => createHash('sha256').update(data).digest('hex');
@@ -195,25 +215,9 @@ try {
     bank.addPresets(preset);
     for (const format of ['sf2', 'sf3']) {
       if (format === 'sf3') {
-        const encoded = await run(
-          'ffmpeg',
-          [
-            '-hide_banner',
-            '-loglevel',
-            'error',
-            '-f',
-            'lavfi',
-            '-i',
-            'sine=frequency=440:sample_rate=22050:duration=0.5',
-            '-c:a',
-            'libvorbis',
-            '-f',
-            'ogg',
-            'pipe:1',
-          ],
-          { encoding: 'buffer' },
-        );
-        sample.setCompressedData(encoded.stdout);
+        const encoded = await monoVorbisFixture(profile);
+        assertVorbis(encoded, 1);
+        sample.setCompressedData(encoded);
       }
       const file = path.join(profile, 'tone.' + format),
         sf = Buffer.from(bank.writeSF2());
@@ -351,4 +355,26 @@ try {
   for (const c of clients) await c.close().catch(() => {});
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.destroy())).catch(() => {});
   await app.close().catch(() => {});
+}
+
+function assertVorbis(data, channels) {
+  assert.equal(data.toString('ascii', 0, 4), 'OggS');
+  const header = data.indexOf(Buffer.from('\x01vorbis'));
+  assert.ok(header >= 0, 'Expected an Ogg Vorbis identification packet');
+  assert.equal(data[header + 11], channels);
+}
+
+async function monoVorbisFixture(directory) {
+  const ffmpeg = ffmpegExecutable();
+  const input = ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=22050:duration=0.5'];
+  try {
+    return (await run(ffmpeg, [...input, '-c:a', 'libvorbis', '-f', 'ogg', 'pipe:1'], { encoding: 'buffer' })).stdout;
+  } catch (error) {
+    if (!/Unknown encoder ['"]libvorbis['"]/.test(String(error.stderr))) throw error;
+    // SF3 needs a mono sample. FFmpeg's native Vorbis encoder is stereo-only.
+    const wav = path.join(directory, 'tone.wav'), ogg = path.join(directory, 'tone.ogg');
+    await run(ffmpeg, [...input, wav]);
+    await run('sndfile-convert', [wav, ogg]);
+    return readFile(ogg);
+  }
 }

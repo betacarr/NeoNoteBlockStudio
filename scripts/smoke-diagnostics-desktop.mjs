@@ -20,15 +20,17 @@ const project = createDemo(); project.name = 'PRIVATE_PROJECT_SENTINEL'; project
 const projectFile = path.join(root, 'PRIVATE_FILENAME_SENTINEL.nbsx'); await writeFile(projectFile, saveNbsx(project));
 const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.NBSX_DEV_URL;
 const reports = [];
-async function until(check) { const end = Date.now() + 10000; while (Date.now() < end) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 25)); } throw new Error('Diagnostic fixture timed out'); }
+async function until(check) { const end = Date.now() + 20000; while (Date.now() < end) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 25)); } throw new Error('Diagnostic fixture timed out'); }
 async function run(unwritable) {
   const profile = path.join(root, unwritable ? 'unwritable-profile' : 'normal-profile'); await mkdir(profile);
   if (unwritable) await writeFile(path.join(profile, 'logs'), 'not a log directory');
   let desktop;
   const record = { storageScenario: unwritable ? 'unwritable' : 'normal', status: 'running' }; reports.push(record);
   try {
-    desktop = await electron.launch({ executablePath: executable, args: [`--user-data-dir=${profile}`, '--mute-audio'], env, timeout: 60000 });
-    const page = await desktop.firstWindow(), errors = []; page.on('pageerror', error => errors.push(error.message));
+    desktop = await electron.launch({ executablePath: executable, args: [`--user-data-dir=${profile}`, '--mute-audio'], env, timeout: 120000 });
+    const page = await desktop.firstWindow({ timeout: 60000 }), errors = [];
+    page.setDefaultTimeout(60000);
+    page.on('pageerror', error => errors.push(error.message));
     await page.waitForFunction(() => document.querySelectorAll('.sample-dot.loaded').length === 20);
     await desktop.evaluate(({ dialog, session }) => {
       const state = globalThis.__diagnosticFixture = { accept: false, cancelSave: false, output: '', source: '', prompts: 0, saves: 0, fallbackNotices: 0, network: [] };
@@ -58,10 +60,14 @@ async function run(unwritable) {
     await page.waitForFunction(() => document.querySelector('.status-message')?.textContent.includes('ENOENT'));
     await configure({ source: projectFile }); await menu('文件', '打开 / 导入…');
     await page.waitForFunction(() => document.title.includes('PRIVATE_PROJECT_SENTINEL'));
-    await menu('播放', '播放 / 暂停'); await page.waitForFunction(() => document.querySelector('.status-message')?.textContent.includes('实时试听'));
+    // Set up meters and loop first so a slow Rosetta renderer stays in playback until capture.
     await menu('视图', '混音器');
+    await page.locator('.mixer-master').waitFor();
+    const loop = page.locator('button[aria-label="循环播放工程"]');
+    if (await loop.getAttribute('aria-pressed') !== 'true') await menu('播放', '循环播放工程');
+    await menu('播放', '播放 / 暂停'); await page.waitForFunction(() => document.querySelector('.status-message')?.textContent.includes('实时试听'));
     await page.waitForFunction(() => [...document.querySelectorAll('.mixer-meter[role="meter"]')].some(node =>
-      node.getAttribute('aria-label') === '总输出电平' && Number(node.getAttribute('aria-valuenow')) > 0));
+      ['总输出电平', '总输出左声道电平', '总输出右声道电平'].includes(node.getAttribute('aria-label')) && Number(node.getAttribute('aria-valuenow')) > 0));
     await configure({ cancelSave: false }); await menu('帮助', '导出诊断包…'); await until(() => stat(output).then(() => true, () => false));
     const files = unzipSync(await readFile(output)); assert.deepEqual(Object.keys(files).sort(), ['README.txt', 'logs/events.jsonl', 'summary.json']);
     const summary = JSON.parse(strFromU8(files['summary.json'])), entries = strFromU8(files['logs/events.jsonl']).trim().split('\n').map(line => JSON.parse(line));
@@ -69,6 +75,7 @@ async function run(unwritable) {
     const text = Object.values(files).map(bytes => strFromU8(bytes)).join('\n');
     for (const privateValue of [root, profile, privateHome, 'PRIVATE_PROJECT_SENTINEL', 'PRIVATE_DESCRIPTION_SENTINEL', 'PRIVATE_FILENAME_SENTINEL', 'PRIVATE_MISSING_SENTINEL']) assert(!text.includes(privateValue), 'Private fixture content reached diagnostic archive');
     assert.equal(summary.software.version, expectedVersion); assert.equal(summary.logs.storageAvailable, !unwritable); assert.equal(summary.liveSnapshotCaptured, true);
+    assert.equal(summary.latestPlayback.event, 'audio.snapshot');
     assert.equal(summary.latestPlayback.loadedSamples, 20); assert.equal(summary.latestPlayback.mode, 'realtime');
     assert.equal(summary.latestPlayback.playing, true);
     for (const event of ['app.started', 'audio.preview.ready', 'audio.play.request', 'audio.play.started', 'audio.output.signal', 'ipc.failed', 'audio.snapshot']) assert(entries.some(entry => entry.event === event), 'Missing actual diagnostic event: ' + event);

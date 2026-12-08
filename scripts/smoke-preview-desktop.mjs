@@ -56,6 +56,29 @@ try {
   await menu('文件', '打开 / 导入…'); await page.waitForFunction(() => document.title.includes('默认音色离线检查'));
   await menu('视图', '混音器'); await page.waitForFunction(() => !!document.querySelector('.mixer-strip'));
   report.loadedSamples = await page.locator('.sample-dot.loaded').count();
+  let observation;
+  if (!missing) {
+    // Capture short percussion peaks in the renderer before playback. CDP polling
+    // can miss entire meter updates under Rosetta, even while playback is healthy.
+    observation = await page.locator('.mixer-console').evaluateHandle(mixer => {
+      const peaks = { trackPeaks: {}, masterPeak: 0 };
+      const observer = new MutationObserver(() => {
+        for (const meter of mixer.querySelectorAll('.mixer-meter[role="meter"]')) {
+          const peak = Number(meter.getAttribute('aria-valuenow'));
+          if (meter.closest('.mixer-master')) peaks.masterPeak = Math.max(peaks.masterPeak, peak);
+          else if (meter.closest('.mixer-strip')) {
+            const label = meter.getAttribute('aria-label');
+            peaks.trackPeaks[label] = Math.max(peaks.trackPeaks[label] ?? 0, peak);
+          }
+        }
+      });
+      observer.observe(mixer, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-valuenow'] });
+      return { peaks, observer };
+    });
+    if (await page.getByRole('button', { name: '循环播放工程', exact: true }).getAttribute('aria-pressed') !== 'true') {
+      await menu('播放', '循环播放工程');
+    }
+  }
   await menu('播放', '播放 / 暂停');
   if (missing) {
     await page.waitForFunction(() => document.querySelector('.status-message')?.textContent.includes('缺少采样'));
@@ -63,16 +86,14 @@ try {
     report.status = 'reproduced-missing-samples';
   } else {
     await page.waitForFunction(() => document.querySelector('.status-message')?.textContent.includes('实时试听'));
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 16000;
     while (Date.now() < deadline) {
-      const meters = await page.evaluate(() => [...document.querySelectorAll('.mixer-meter[role="meter"]')].map(node => ({ label: node.getAttribute('aria-label'), peak: Number(node.getAttribute('aria-valuenow')) })));
-      for (const meter of meters) {
-        if (['总输出电平', '总输出左声道电平', '总输出右声道电平'].includes(meter.label)) report.masterPeak = Math.max(report.masterPeak, meter.peak);
-        else report.trackPeaks[meter.label] = Math.max(report.trackPeaks[meter.label] ?? 0, meter.peak);
-      }
+      Object.assign(report, await observation.evaluate(({ peaks }) => peaks));
       if (Object.values(report.trackPeaks).filter(value => value > 0).length === 20 && report.masterPeak > 0) break;
       await new Promise(resolve => setTimeout(resolve, 60));
     }
+    await observation.evaluate(({ observer }) => observer.disconnect());
+    await observation.dispose();
     assert.equal(Object.values(report.trackPeaks).filter(value => value > 0).length, 20, 'Every shipped instrument must generate a positive track signal');
     assert(report.masterPeak > 0, 'Actual master output must carry signal');
     report.status = 'passed'; await menu('播放', '播放 / 暂停');

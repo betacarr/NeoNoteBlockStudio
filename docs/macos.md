@@ -37,6 +37,8 @@ bash scripts/test-mac-candidate.sh
 
 Apple Silicon 已安装 Rosetta 时，使用 `bash scripts/test-mac-candidate.sh both` 一次检查 arm64 和 x64。请在原生终端中执行。脚本会运行源码审计、`npm ci`、单元测试、打包、`test:mac`、`test:activity` 和安装副本检查。安装依赖和下载构建资源需要网络，打包后的 Agent 检查还会在隔离配置中下载并校验 GeneralUser GS，验证随包 MCP 和 CLI。无需上传文件或创建 Release。
 
+额外检查压缩音频时，运行 `npm run test:agent -- --codecs`。验证实际包时，在命令末尾加上 `--packaged <NeoNBS.app/Contents/MacOS/NeoNBS>`。应用优先使用 Homebrew FFmpeg 的 `libvorbis`，仅当编码器缺失时，改用 FFmpeg 内置的实验性双声道 Vorbis 编码器。MP3 需要 `libmp3lame`。SF3 测试还需要单声道 Vorbis，如 FFmpeg 缺少 `libvorbis`，测试会调用 `libsndfile` 的 `sndfile-convert`。该工具仅用于生成测试样本。
+
 每轮的提交号、各步骤结果和详细日志保存在 `.local/mac-tests/run-*/`。失败时查看 `status.txt` 和对应日志，分享前检查本机路径。通过后核对 `release/0.2.0/macos-verification.json` 中的 `sourceCommit`、架构和文件哈希。只跑本机架构时，报告只覆盖本次选择的架构。
 
 ## 从源码构建

@@ -15,10 +15,10 @@ const api: DesktopAPI = {
     output:(t,p,n,b)=>ipcRenderer.invoke('agent:output',t,p,n,b),banks:()=>ipcRenderer.invoke('soundfont:list'),
     bank:id=>ipcRenderer.invoke('soundfont:read',id),addBank:source=>ipcRenderer.invoke('soundfont:add',source)
   },
-  recordDiagnostic: input => ipcRenderer.invoke('diagnostics:record', input),
+  recordDiagnostic: (input, requestId) => ipcRenderer.invoke('diagnostics:record', input, requestId),
   exportDiagnostics: () => ipcRenderer.invoke('diagnostics:export'),
   openLogsFolder: () => ipcRenderer.invoke('diagnostics:open-folder'),
-  onDiagnosticRequest(callback) { const listener = () => callback(); ipcRenderer.on('diagnostics:capture', listener); return () => ipcRenderer.removeListener('diagnostics:capture', listener); },
+  onDiagnosticRequest: callback => listen('diagnostics:capture', callback),
   platform: process.platform,
   audioModelStatus: () => ipcRenderer.invoke('audio-model:status'),
   downloadAudioModel: request => ipcRenderer.invoke('audio-model:download', request),
