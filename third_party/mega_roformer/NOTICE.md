@@ -7,3 +7,8 @@ Both preserve full sequence context and are disabled during training. Unused
 heads can remain on meta after strict complete-checkpoint validation; selected
 heads and shared modules use FP32. Checkpoint files are never modified.
 Model weights/configuration are not bundled. Their official asset hashes remain pinned separately.
+
+macOS adapter (2026-11-08): during MPS inference, complex spectrum masking,
+DC suppression and inverse STFT are performed on CPU. Learned layers remain
+on MPS. This avoids an MPSGraph complex-scatter process abort; checkpoint
+values, time context and stem selection are unchanged.

@@ -159,7 +159,12 @@ export function planRegionPaste(target: Project, clipboard: RegionClipboard, tar
     for (const event of pattern.midiEvents ?? []) { event.id = freshId(); event.tick = scaled(event.tick); }
     const relativeStart = sourceRegion.start - firstTick;
     const length = Math.max(1, convert(relativeStart + sourceRegion.length) - convert(relativeStart));
-    patterns.push(pattern); regions.push({ ...structuredClone(sourceRegion), id: freshId(), patternId: pattern.id, trackId: track.id, start: starts[index], length, offset: scaled(sourceRegion.offset) });
+    const region = { ...structuredClone(sourceRegion), id: freshId(), patternId: pattern.id, trackId: track.id, start: starts[index], length, offset: scaled(sourceRegion.offset) };
+    if (ratio !== 1 && region.chords) region.chords = region.chords.flatMap(chord => {
+      const start = convert(chord.start), end = convert(chord.end);
+      return end > start ? [{ ...chord, start, end }] : [];
+    });
+    patterns.push(pattern); regions.push(region);
   }
   const prospective = { ...target, tracks: allTracks, patterns: target.patterns.concat(patterns), regions: target.regions.concat(regions), instruments: target.instruments.concat(instruments), assets: target.assets.concat(assets) };
   validateProject(prospective); assertSize(prospective, true);

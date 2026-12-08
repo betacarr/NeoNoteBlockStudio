@@ -4,6 +4,7 @@ import { SoundfontBackend } from './backends/soundfont';
 import { monitorBackend, monitorNoteEvents, type VoiceRequest } from './backends/instrument';
 import { measurePcm } from './loudness';
 import { TimelineAudio } from './timeline-audio';
+import { PlaybackMetronome } from './metronome';
 import { base64ToBytes } from '../core/container';
 import { renderNoteEvents, clamp } from '../core/project';
 import { createTempoMap, tickToSeconds } from '../core/time';
@@ -149,6 +150,7 @@ export class AudioEngine {
   private startSeconds = 0;
   private playbackEpoch = 0;
   private clock?: TransportClock;
+  private readonly metronome = new PlaybackMetronome();
   private playbackPlan?: PlaybackPlan;
   analysers = new Map<string, AnalyserNode>();
   private masterAnalyser?: AnalyserNode;
@@ -398,6 +400,7 @@ export class AudioEngine {
     const when = context.currentTime + .005;
     for (const note of plan.notes) this.schedule(context, project, note, when + timing.seconds(note.absoluteTick), this.sources);
   }
+  setMetronome(enabled: boolean) { this.metronome.setEnabled(enabled); }
   async play(project: Project, fromTick: number, loop = false, cycle?: CycleRange) {
     const range = loop && cycle ? validateCycleRange(cycle) : undefined;
     this.stop();
@@ -421,6 +424,7 @@ export class AudioEngine {
     const queue = new NoteOccurrenceQueue(events.map(note => timing.seconds(note.absoluteTick)), period, loop, this.startSeconds);
     this.playing = true;
     this.clock = { timing, startedAt: this.startedAt, from: this.startSeconds, endTick, loop, startTick: range?.start };
+    this.metronome.configure(project, this.clock);
     const live: LivePlayback = { project, events, queue, start, end, period, endTick, loop, cycle: range, reference, scheduleReference: () => {}, pump: () => {}, epoch };
     this.live = live;
     this.requestedLiveProject = project;
@@ -429,7 +433,7 @@ export class AudioEngine {
     const schedule = () => {
       if (!this.playing || epoch !== this.playbackEpoch || this.context !== ctx || this.live !== live) return;
       const seconds = this.context.currentTime - this.startedAt + this.startSeconds;
-      live.scheduleReference(); this.pumpTimelineAudio();
+      live.scheduleReference(); this.pumpTimelineAudio(); this.metronome.pump(ctx);
       let occurrence: NoteOccurrence | undefined;
       while ((occurrence = live.queue.takeThrough(seconds + .15))) {
         this.schedule(ctx, live.project, live.events[occurrence.index], Math.max(ctx.currentTime, this.startedAt + occurrence.at - this.startSeconds), this.sources, true);
@@ -525,13 +529,16 @@ export class AudioEngine {
     }
     this.timelineAudio.update(this.mixedProject(project));
     if (referenceClockChanged || previous.audioClips !== project.audioClips) { this.timelineAudio.stop(); this.pumpTimelineAudio=project.audioClips?.length?this.timelineAudio.schedule(project,context,id=>this.timelineOutput(context,id),Math.max(context.currentTime,this.clock!.startedAt),this.position()!.seconds,live.loop,end,start):()=>{}; }
+    const clickTimingChanged = referenceClockChanged || previous.timeSignatures !== project.timeSignatures;
+    if (clickTimingChanged) this.metronome.configure(project, this.clock!);
     this.refreshLiveMix();
-    if (queue) live.pump();
+    if (queue || clickTimingChanged) live.pump();
     return true;
   }
   stop(notifyPosition = true) {
     const position = this.position(); if (notifyPosition && position) this.onPosition?.(position.tick);
     this.timelineAudio.stop(); this.pumpTimelineAudio=()=>{};
+    this.metronome.stop();
     this.playbackEpoch++; this.clock = undefined;
     this.playbackPlan = undefined;
     this.playing = false; this.live = undefined; this.requestedLiveProject = undefined; this.trackPreviews.clear(); this.masterPreview = undefined;
@@ -624,7 +631,10 @@ export class AudioEngine {
     source.start(start, from); this.sources.add(source); this.playing = true;
     this.clock = { timing, startedAt: start, from, endTick, loop: source.loop, startTick: range?.start };
     const scheduleReference = this.scheduleReference(project, reference, start, from, source.loop, end, startSeconds);
-    this.interval = setInterval(() => { scheduleReference(); this.onPosition?.(this.position()!.tick); }, 25);
+    this.metronome.configure(project, this.clock);
+    const pump = () => { scheduleReference(); this.metronome.pump(context); this.onPosition?.(this.position()!.tick); };
+    this.metronome.pump(context);
+    this.interval = setInterval(pump, 25);
     source.onended = () => { if (this.sources.has(source)) { this.sources.delete(source); this.onEnded?.(); this.stop(); } source.disconnect(); };
     return true;
     } catch (error) { if (epoch === this.playbackEpoch) this.stop(); throw error; }

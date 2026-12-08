@@ -355,3 +355,29 @@ See third_party/noteblockstudio-glass/NOTICE.txt for adaptation boundaries. The 
 - stb-vorbis 0.0.8 by spessasus provides Vorbis decoding under Apache License 2.0. Its included stb_vorbis decoder retains its original public-domain or MIT dedication. [Wrapper license](third_party/agent-audio/stb-vorbis-LICENSE.txt) · [Upstream](https://github.com/spessasus/stb-vorbis)
 - Model Context Protocol TypeScript SDK 1.32.2, copyright 2024 Anthropic, PBC, is distributed with the standalone MCP adapter under MIT. [License](third_party/agent-audio/mcp-sdk-LICENSE.txt) · [Upstream](https://github.com/modelcontextprotocol/typescript-sdk)
 - GeneralUser GS by S. Christian Collins is an optional user-initiated download from the original project. The sound bank uses the author's own license. [Author's license](https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/documentation/LICENSE.txt)
+
+## CPJKU Beat This! 1.1.0 and small0 weights
+
+[Upstream repository](https://github.com/CPJKU/beat_this). Installed separately by the local Smart Tempo setup.
+
+MIT License
+
+Copyright (c) 2024 Institute of Computational Perception, JKU Linz, Austria
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

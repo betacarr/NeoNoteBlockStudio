@@ -19,7 +19,10 @@ import { inspectFlpSamples } from './flp-samples';
 import { registerAudioAssist } from './audio-assist';
 import { registerAudioModelDownloads } from './audio-model-download';
 import { AudioAssetStore } from './audio-asset-store';
+import { exportAudioRegions, regionWavName, validateRegionExport } from './audio-region-export';
+import type { AudioRegionExportRequest } from '../src/core/audio-region-export';
 import { validateAudioFileAsset } from '../src/core/audio-assist';
+import { ARRANGEMENT_AUDIO_EXTENSIONS, ARRANGEMENT_AUDIO_FORMATS } from '../src/core/audio-clips';
 import type { AudioFileAsset } from '../src/core/types';
 import { registerAgent } from './agent-ipc';
 import { applicationProfile } from './app-profile';
@@ -68,7 +71,16 @@ const executeFile = promisify(execFile);
 let window: BrowserWindow | undefined;
 let launcherSize: number[] | undefined;
 const audioAssets = new AudioAssetStore();
+let exportingAudioRegions = false;
 const audioInputs = new Map<string, { owner: number; path: string; name: string; size: number }>();
+async function registerAudioInput(owner: number, filename: string) {
+  const details = await stat(filename);
+  if (!details.isFile() || details.size < 44 || details.size > 16 * 1024 ** 3) throw new Error('请选择有效音频文件，单文件上限 16 GiB。');
+  if (window?.webContents.id !== owner) return null;
+  const handle = randomUUID(), name = path.basename(filename);
+  audioInputs.set(handle, { owner, path: filename, name, size: details.size });
+  return { handle, name, size: details.size };
+}
 let rendererReady = false, flushingOpenFiles = false;
 const pendingOpenFiles: string[] = [];
 const pendingMenuCommands: string[] = [];
@@ -361,17 +373,43 @@ function setupHandlers() {
     }
   });
   handle('file:open-dropped-project', readProjectFile);
-  handle('audio-assist:choose-input', async () => {
+  handle('audio-assist:choose-input', async (purpose?: 'arrangement') => {
     const owner = window!.webContents.id;
-    const result = await dialog.showOpenDialog(window!, { title: '选择待分析的完整音频', properties: ['openFile'], filters: [{ name: '音频', extensions: ['wav', 'flac', 'ogg', 'mp3', 'm4a', 'aac'] }] });
-    if (result.canceled || !result.filePaths[0] || !window || window.webContents.id !== owner) return null;
-    const filename = result.filePaths[0], details = await stat(filename);
-    if (!details.isFile() || details.size <= 0 || details.size > 16 * 1024 ** 3) throw new Error('请选择有效音频文件，单文件上限 16 GiB。');
-    const handle = randomUUID(), name = path.basename(filename);
-    audioInputs.set(handle, { owner, path: filename, name, size: details.size });
-    return { handle, name, size: details.size };
+    const result = await dialog.showOpenDialog(window!, {
+      title: purpose === 'arrangement' ? '导入音频到播放头' : '选择待分析的完整音频',
+      properties: ['openFile'], filters: [{ name: '音频', extensions: ARRANGEMENT_AUDIO_EXTENSIONS }],
+    });
+    if (result.canceled || !result.filePaths[0] || window?.webContents.id !== owner) return null;
+    return registerAudioInput(owner, result.filePaths[0]);
+  });
+  handle('audio-assist:open-dropped', async (filename: string) => {
+    if (typeof filename !== 'string' || !path.isAbsolute(filename) || !ARRANGEMENT_AUDIO_FORMATS.test(filename)) throw new Error('拖入的音频文件无效。');
+    return registerAudioInput(window!.webContents.id, filename);
   });
   handle('audio-asset:resolve', async (descriptor: AudioFileAsset) => audioAssets.resolve(window!.webContents.id, descriptor));
+  handle('audio-asset:export-regions', async (request: AudioRegionExportRequest) => {
+    validateRegionExport(request);
+    if (exportingAudioRegions) throw new Error('已有片段导出正在进行。');
+    const owner = window!.webContents.id;
+    exportingAudioRegions = true;
+    try {
+      const source = (file: AudioFileAsset) => audioAssets.inputPath(owner, file);
+      if (request.regions.length === 1) {
+        const result = await dialog.showSaveDialog(window!, {
+          title: '导出音频片段为 WAV', defaultPath: regionWavName(request.regions[0].name),
+          filters: [{ name: 'WAV', extensions: ['wav'] }],
+        });
+        if (result.canceled || !result.filePath || window?.webContents.id !== owner) return null;
+        if (!/\.wav$/i.test(result.filePath)) throw new Error('导出文件名需要以 .wav 结尾。');
+        return await exportAudioRegions(request, { file: result.filePath }, source);
+      }
+      const result = await dialog.showOpenDialog(window!, {
+        title: '选择片段 WAV 的导出文件夹', properties: ['openDirectory', 'createDirectory'],
+      });
+      if (result.canceled || !result.filePaths[0] || window?.webContents.id !== owner) return null;
+      return await exportAudioRegions(request, { directory: result.filePaths[0] }, source);
+    } finally { exportingAudioRegions = false; }
+  });
   handle('audio-asset:relink', async (descriptor: AudioFileAsset) => {
     validateAudioFileAsset(descriptor);
     const owner = window!.webContents.id;
@@ -536,6 +574,7 @@ if (primaryInstance) app.whenReady().then(() => {
   });
   app.once('will-quit', () => audioModels.dispose());
   const stopAudioAssist = registerAudioAssist(ipcMain, appRoot, app.getPath('userData'), event => !!window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame, {
+    ...(app.isPackaged ? { runtimeBase: app.getPath('userData'), workerRoot: path.join(process.resourcesPath, 'app.asar.unpacked', 'dist-electron') } : {}),
     modelStatus: () => audioModels.status(),
     modelDirectory: path.join(app.getPath('userData'), 'audio-models'),
     resolveInput: async (owner, handle) => { const input = audioInputs.get(handle); if (!input || input.owner !== owner) throw new Error('请先选择待分析音频。'); return input; },

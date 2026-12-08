@@ -645,6 +645,13 @@ class BSRoformer(Module):
 
         # complex number multiplication
 
+        # MPSGraph cannot scatter complex tensors (zero_dc index_fill may
+        # abort the entire process, not raise a catchable Python exception).
+        # Keep learned inference on MPS, reconstruct the complex spectrum on
+        # CPU using the identical float32 masks and STFT values.
+        if x_is_mps:
+            stft_repr = stft_repr.cpu()
+            mask = mask.cpu()
         stft_repr = torch.view_as_complex(stft_repr)
         mask = torch.view_as_complex(mask)
 
@@ -656,10 +663,10 @@ class BSRoformer(Module):
 
         if self.zero_dc:
             # whether to dc filter
-            stft_repr = stft_repr.index_fill(1, tensor(0, device = device), 0.)
+            stft_repr = stft_repr.index_fill(1, tensor(0, device = stft_repr.device), 0.)
 
         try:
-            recon_audio = torch.istft(stft_repr, **self.stft_kwargs, window=stft_window, return_complex=False, length=raw_audio.shape[-1])
+            recon_audio = torch.istft(stft_repr, **self.stft_kwargs, window=stft_window.cpu() if x_is_mps else stft_window, return_complex=False, length=raw_audio.shape[-1]).to(device)
         except:
             recon_audio = torch.istft(
                 stft_repr.cpu() if x_is_mps else stft_repr,

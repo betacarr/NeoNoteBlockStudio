@@ -1,13 +1,14 @@
 import type { Asset, Project } from '../core/types';
 import { base64ToBytes } from '../core/container';
 import { createTempoMap } from '../core/time';
+import { audioTrackParents } from '../core/audio-clips';
 import { assertPlaybackLoopPeriod } from '../core/transport';
 import { referenceSegment, pcmWaveformPeaks, type WaveformPeaks } from '../core/reference';
 
 /** One project transport clock; ordinary audio plays at its recorded speed. */
 export class TimelineAudio {
   private buffers = new Map<string,{ key:string; buffer:AudioBuffer; peaks:WaveformPeaks }>();
-  private voices = new Map<AudioBufferSourceNode,{gain:GainNode;pan:StereoPannerNode;busPan:StereoPannerNode;trackId:string;clipId:string}>();
+  private voices = new Map<AudioBufferSourceNode,{gain:GainNode;pans:StereoPannerNode[];trackId:string;clipId:string}>();
   private generation = 0;
   private currentProject?:Project;
   peaks(assetId:string) { return this.buffers.get(assetId)?.peaks; }
@@ -43,12 +44,21 @@ export class TimelineAudio {
     }
     if(ticket===this.generation)for(const id of this.buffers.keys())if(!wanted.has(id))this.buffers.delete(id);
   }
-  private mix(project:Project, trackId:string, clipId:string):number {
+  private mix(project:Project, trackId:string, clipId:string) {
     const track=project.tracks.find(t=>t.id===trackId),clip=project.audioClips?.find(c=>c.id===clipId);
-    const parent=project.tracks.find(t=>t.id===track?.parentTrackId);
-    return !track||!clip||clip.muted||track.muted||parent?.muted||project.tracks.some(t=>t.solo)&&!track.solo&&!parent?.solo?0:track.volume*(parent?.volume??1)*project.audio.masterGain;
+    const path = track ? [track, ...audioTrackParents(project.tracks, track)] : [];
+    const audible = path.length && clip && !clip.muted && !path.some(t => t.muted)
+      && (!project.tracks.some(t => t.solo) || path.some(t => t.solo));
+    return { gain: audible ? path.reduce((value, t) => value * t.volume, project.audio.masterGain) : 0, path };
   }
-  update(project:Project){this.currentProject=project;for(const [source,v] of this.voices){v.gain.gain.value=this.mix(project,v.trackId,v.clipId);v.pan.pan.value=project.tracks.find(t=>t.id===v.trackId)?.pan??0;v.busPan.pan.value=project.tracks.find(t=>t.id===project.tracks.find(c=>c.id===v.trackId)?.parentTrackId)?.pan??0;}}
+  update(project:Project){
+    this.currentProject = project;
+    for (const voice of this.voices.values()) {
+      const mix = this.mix(project, voice.trackId, voice.clipId);
+      voice.gain.gain.value = mix.gain;
+      voice.pans.forEach((pan, index) => { pan.pan.value = mix.path[index]?.pan ?? 0; });
+    }
+  }
   schedule(project:Project,context:BaseAudioContext,output:AudioNode|((trackId:string)=>AudioNode),when:number,from:number,loop:boolean,end:number,start=0):()=>void {
     this.currentProject=project;
     const timing=createTempoMap(project),period=end-start;
@@ -59,11 +69,22 @@ export class TimelineAudio {
       for(const clip of project.audioClips??[]){
         const buffer=this.buffers.get(clip.assetId)?.buffer;if(!buffer)throw new Error('音频片段尚未加载。');
         const segment=referenceSegment(timing.seconds(clip.start),clip.durationSeconds,localFrom+late,end);if(!segment)continue;
-        const source=context.createBufferSource(),gain=context.createGain(),pan=context.createStereoPanner(),busPan=context.createStereoPanner();source.buffer=buffer;
-        const mix=this.currentProject?.id===project.id?this.currentProject:project;gain.gain.value=this.mix(mix,clip.trackId,clip.id);pan.pan.value=mix.tracks.find(t=>t.id===clip.trackId)?.pan??0;
-        busPan.pan.value=mix.tracks.find(t=>t.id===mix.tracks.find(c=>c.id===clip.trackId)?.parentTrackId)?.pan??0;
-        source.connect(gain);gain.connect(pan);pan.connect(busPan);busPan.connect(typeof output==='function'?output(clip.trackId):output);
-        this.voices.set(source,{gain,pan,busPan,trackId:clip.trackId,clipId:clip.id});source.onended=()=>{this.voices.delete(source);source.disconnect();gain.disconnect();pan.disconnect();busPan.disconnect();};
+        const source = context.createBufferSource(), gain = context.createGain();
+        source.buffer = buffer;
+        const mix = this.mix(this.currentProject?.id === project.id ? this.currentProject : project, clip.trackId, clip.id);
+        gain.gain.value = mix.gain;
+        source.connect(gain);
+        let node: AudioNode = gain;
+        const pans = mix.path.map(track => {
+          const pan = context.createStereoPanner();
+          pan.pan.value = track.pan;
+          node.connect(pan);
+          node = pan;
+          return pan;
+        });
+        node.connect(typeof output === 'function' ? output(clip.trackId) : output);
+        this.voices.set(source, { gain, pans, trackId: clip.trackId, clipId: clip.id });
+        source.onended = () => { this.voices.delete(source); source.disconnect(); gain.disconnect(); pans.forEach(pan => pan.disconnect()); };
         source.start(at+late+segment.delay,clip.offsetSeconds+segment.offset,segment.duration);
       }
     };
@@ -71,5 +92,5 @@ export class TimelineAudio {
     return ()=>{if(loop)while(start+next*period<=context.currentTime-when+from+.15){enqueue(next,start);next++;}};
   }
   clear(){this.generation++;this.loading=undefined;this.stop();this.buffers.clear();}
-  stop(){for(const [s,v] of this.voices){try{s.stop();}catch{}s.disconnect();v.gain.disconnect();v.pan.disconnect();v.busPan.disconnect();}this.voices.clear();}
+  stop(){for(const [s,v] of this.voices){try{s.stop();}catch{}s.disconnect();v.gain.disconnect();v.pans.forEach(pan=>pan.disconnect());}this.voices.clear();}
 }

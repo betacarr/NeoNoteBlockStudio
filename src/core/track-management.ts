@@ -1,4 +1,5 @@
 import { NBSX_SAVE_TIMESTAMP, sizeBudget } from './clipboard-resources';
+import { audioTrackChildren } from './audio-clips';
 import { validateProject } from './project';
 import type { Pattern, Project, Region, Track } from './types';
 
@@ -58,10 +59,19 @@ function planMove(project: Project, id: string, direction: -1 | 1, visibleIds?: 
   try {
     if (direction !== -1 && direction !== 1) throw new Error('轨道移动方向无效。');
     const index = selectedTrack(project, id, visibleIds);
+    const source = project.tracks[index];
     let target = index + direction;
-    while (target >= 0 && target < project.tracks.length && visibleIds !== undefined && !visibleIds.has(project.tracks[target].id)) target += direction;
+    while (target >= 0 && target < project.tracks.length) {
+      const candidate = project.tracks[target];
+      if (candidate.parentTrackId === source.parentTrackId && (!visibleIds || visibleIds.has(candidate.id))) break;
+      target += direction;
+    }
     if (target < 0 || target >= project.tracks.length) throw new Error('已到可见轨道边界，无法继续移动。');
-    const tracks = project.tracks.slice(); [tracks[index], tracks[target]] = [tracks[target], tracks[index]];
+    const destination = project.tracks[target];
+    const moving = [source, ...(source.audioGroup ? audioTrackChildren(project.tracks, source.id) : [])];
+    const displaced = [destination, ...(destination.audioGroup ? audioTrackChildren(project.tracks, destination.id) : [])];
+    const affected = new Set([...moving, ...displaced].map(track => track.id));
+    const tracks = project.tracks.flatMap((track, at) => at === index ? displaced : at === target ? moving : affected.has(track.id) ? [] : [track]);
     const projection = projectTracks(project, tracks); assertBudget(project, projection);
     return { ok: true, targetId: project.tracks[target].id, projection };
   } catch (error) { return rejected(error); }
@@ -69,7 +79,7 @@ function planMove(project: Project, id: string, direction: -1 | 1, visibleIds?: 
 
 export function trackDeleteScope(project: Project, id: string) {
   const track = project.tracks.find(item => item.id === id);
-  const children = project.tracks.filter(item => item.parentTrackId === id);
+  const children = audioTrackChildren(project.tracks, id);
   const affected = new Set([id, ...children.map(item => item.id)]);
   const lockReason = track?.locked ? '所选轨道已锁定，无法删除。'
     : children.some(item => item.locked) ? '分轨组内有锁定轨道，不能整体删除。' : '';

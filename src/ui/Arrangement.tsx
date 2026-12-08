@@ -1,11 +1,15 @@
 import { canvasTokens } from './canvas-tokens';
 import { formatAgentTarget, type AgentTarget } from '../agent/edit-target';
 import { inspectTrackDelete, trackDeleteScope } from '../core/track-management';
+import { planAudioSplit, type AudioTrimEdge } from '../core/audio-region-edit';
+import { visibleFirstBeat, type AudioTempoAction } from '../core/audio-tempo';
 import { AudioRegion } from './AudioRegion';
 import { ClipPlacementOutline, type ClipPlacement } from './ClipPlacementOutline';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Crosshair, LockSimple, Plus } from '@phosphor-icons/react';
+import { Crosshair, CaretDown, CaretRight, LockSimple, Plus } from '@phosphor-icons/react';
 import type { AudioClip, Pattern, Preferences, Project, Region, ShortcutPreset, Track } from '../core/types';
+import { ARRANGEMENT_AUDIO_FORMAT_LABEL, audioTrackChildren, audioTrackParents } from '../core/audio-clips';
+import { midiRegionChords, regionChords, type ChordGroupEdit, type ChordTrackPosition, type RegionChordAction } from '../core/chord-track';
 import { playbackEndTick, type WaveformPeaks } from '../core/reference';
 import type { MeterMap } from '../core/meter';
 import { filterTracks } from '../core/track-filter';
@@ -19,6 +23,7 @@ import { startHorizontalEdgeScroll, startVerticalEdgeScroll } from './edge-scrol
 import { arrangementTrackAt } from './arrangement-track-drop';
 import { ArrangementGroupGesture, type ArrangementGestureContext, type ArrangementGroupPreview, type ArrangementGroupRegionPreview } from './arrangement-group-gesture';
 import type { RegionMove } from '../core/region-batch';
+import { useChordGroupGesture } from './chord-group-gesture';
 
 function MiniNotes({ pattern, region, color, offset, width, regionWidth, indexes, appearance, prepend = 0 }: { appearance?: Preferences['appearance']; pattern: Pattern; region: Region; color: string; offset: number; width: number; regionWidth: number; indexes: ArrangementNoteCache; prepend?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -50,18 +55,31 @@ interface Props {
   appearance?: Preferences['appearance'];
   placement?: React.RefObject<ClipPlacement | null>;
   onTrackDelete?: (id:string)=>void;
+  onAddDrumTrack?: () => void;
+  showChordTrack?: boolean;
+  onToggleChordTrack?: () => void;
+  onEditGlobalChord?: (groupStart: number, chordStart: number) => void;
+  onCreateGlobalChord?: (tick?: number) => void;
+  onDeleteGlobalChord?: (groupStart: number, chordStart: number) => void;
+  selectedGlobalChord?: ChordTrackPosition;
+  onSelectGlobalChord?: (position?: ChordTrackPosition) => void;
+  onEditChordGroup?: (project: Project, groupStart: number, edit: ChordGroupEdit, tick: number) => void;
   audioPeaks?: Record<string, WaveformPeaks>;
   onAudioDrop?: (files:File[], tick:number, trackId?:string)=>void;
+  onImportAudio?: (trackId: string) => void;
   onFilesDrop?: (files:File[], tick:number, trackId?:string)=>void;
   selectedAudioClips?: ReadonlySet<string>;
   onAudioSelect?: (ids: Set<string>, primaryId?: string) => void;
+  hasUsedStemSplitter?: boolean;
   preset?: ShortcutPreset;
   cycleRange?: { start: number; end: number };
   cycleEnabled?: boolean;
   onCycleChange?: (range: { start: number; end: number }) => void;
   onCycleClear?: () => void;
+  onMidiChordAction?: (region: Region, action: RegionChordAction, ids?: ReadonlySet<string>) => void;
+  onAudioTrim?: (id: string, edge: AudioTrimEdge, tick: number) => void;
   onAudioMove?: (id:string,start:number,trackId:string)=>void;
-  onAudioAction?: (clip:AudioClip,action:'split'|'mute'|'delete'|'relink'|'chords'|'tempo')=>void;
+  onAudioAction?: (clip:AudioClip,action:'split'|'split-at-playhead'|'export-wav'|'mute'|'delete'|'relink'|'chords'|'edit-chords'|'apply-chords'|'read-chords'|'drop-chords'|AudioTempoAction)=>void;
   project: Project; meter: MeterMap; snap: number; selectedRegion: string; selectedTrack: string; zoom: number; playhead: number;
   gestureOwner?: object; getGestureOwner?: () => object;
   instrumentFilter?: string;
@@ -110,11 +128,12 @@ interface RegionClipProps {
   preset?: ShortcutPreset;
   onCopy?: (changes: RegionMove[]) => void;
   onContextMenu?: (region: Region, x: number, y: number) => void;
+  onChordDrop?: (region: Region, x: number, y: number) => boolean;
   isGroupGestureActive?: () => boolean;
   onSelect: Props['onSelect']; onFocus: Props['onFocus']; onRegionChange: Props['onRegionChange']; onTrimRegion: Props['onTrimRegion'];
 }
 
-function RegionClip({ appearance, pattern, region, track, tracks, trackTop, scale, meter, step, selected, selectedRegions, externalPreview, externalLabel, onMarqueeStart, onGroupMoveStart, onToggleSelect, onSelectOnly, preset, onCopy, onContextMenu, isGroupGestureActive, scroll, left, viewportWidth, scrollDirection = 0, visibleLane, indexes, gestureOwner, getGestureOwner, onPreviewExtent, onTrackDropPreview, onSelect, onFocus, onRegionChange, onTrimRegion }: RegionClipProps) {
+function RegionClip({ appearance, pattern, region, track, tracks, trackTop, scale, meter, step, selected, selectedRegions, externalPreview, externalLabel, onMarqueeStart, onGroupMoveStart, onToggleSelect, onSelectOnly, preset, onCopy, onContextMenu, onChordDrop, isGroupGestureActive, scroll, left, viewportWidth, scrollDirection = 0, visibleLane, indexes, gestureOwner, getGestureOwner, onPreviewExtent, onTrackDropPreview, onSelect, onFocus, onRegionChange, onTrimRegion }: RegionClipProps) {
   const drag = useRef<Drag | null>(null);
   const element = useRef<HTMLDivElement>(null);
   const current = useRef({ pattern, region, track, tracks, trackTop, scale, meter, step, scroll, gestureOwner, getGestureOwner });
@@ -253,7 +272,9 @@ function RegionClip({ appearance, pattern, region, track, tracks, trackTop, scal
       const { tick, preview: next } = planFor(active, event.clientX, event.clientY);
       finish();
       // Releasing capture may synchronously dispatch another edit or teardown.
-      if (!valid(active) || next.blocked) return;
+      if (!valid(active)) return;
+      if (!active.edge && !active.copying && onChordDrop?.(region, event.clientX, event.clientY)) return;
+      if (next.blocked) return;
       if (next.region.start !== active.region.start || next.region.length !== active.region.length || next.region.trackId !== active.region.trackId) {
         if (active.edge) onTrimRegion(region.id, active.edge, tick);
         else if (active.copying) onCopy?.([{ id: region.id, start: next.region.start, trackId: next.region.trackId }]);
@@ -263,9 +284,27 @@ function RegionClip({ appearance, pattern, region, track, tracks, trackTop, scal
     onPointerCancel={event => { if (drag.current?.pointer === event.pointerId) finish(); }} onLostPointerCapture={event => { if (drag.current?.pointer === event.pointerId) finish(); }}>
     {copying && <div data-testid="region-copy-origin" aria-hidden="true" style={{ position: 'absolute', left: (region.start - shown.start) * scale, top: -(preview?.offsetY ?? 0), width: Math.max(12, region.length * scale), height: 44, background: region.color ?? track.color, border: '1px dashed var(--accent)', borderRadius: 'var(--radius-clip)', opacity: .6, pointerEvents: 'none', overflow: 'hidden' }}><span className="region-label">{region.name??pattern.name}</span></div>}
     {tiles}
+    {shown.chords?.length ? <div className="audio-region-chords" aria-label="片段和弦">{midiRegionChords(shown)?.filter(chord =>
+      chord.end * scale >= left - contentLeft && chord.start * scale <= left - contentLeft + viewportWidth).map(chord =>
+        <span key={chord.start} style={{ left: chord.start * scale, width: (chord.end - chord.start) * scale }} title={chord.name}>{chord.name}</span>)}</div> : null}
     <span className="region-label">{region.name??pattern.name}{shown.loop ? ' ↻' : ''}</span><span className="region-resize region-resize-start" title="调整片段开始边界" /><span className="region-resize" title="调整片段结束边界" />
     {preview && !drag.current?.edge && (!externalPreview || externalLabel) && <span className="region-drop-label" role="status">{externalLabel ?? (preview.blocked ? preview.track?.locked ? '目标轨道已锁定' : '请移回音符轨道' : `${copying ? '复制 ' : ''}→ ${preview.track?.name}`)}</span>}
   </div>;
+}
+
+type ChordMenuTarget = { tick: number } | ChordTrackPosition;
+const isChordDeleteKey = (event: React.KeyboardEvent) => (event.key === 'Delete' || event.key === 'Backspace')
+  && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+
+function navigateClipMenu(event: React.KeyboardEvent<HTMLDivElement>, close: () => void) {
+  event.stopPropagation();
+  if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); close(); return; }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  buttons[event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+    : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
 }
 
 export function Arrangement(props: Props) {
@@ -275,15 +314,51 @@ export function Arrangement(props: Props) {
   const showTrackMenu=(track:Track,x:number,y:number,tick?:number)=>{props.onTrack(track);setAudioMenu(undefined);setRegionMenu(undefined);setTrackMenu({id:track.id,tick,x:Math.max(4,Math.min(x,window.innerWidth-265)),y:Math.max(4,Math.min(y,window.innerHeight-258)),owner:props.project});};
   useEffect(()=>{if(!trackMenu)return;const outside=(e:PointerEvent)=>{if(!trackMenuElement.current?.contains(e.target as Node))setTrackMenu(undefined);};document.addEventListener('pointerdown',outside);const frame=requestAnimationFrame(()=>(trackMenuElement.current?.querySelector<HTMLElement>('button:not([disabled])')??trackMenuElement.current)?.focus());return()=>{document.removeEventListener('pointerdown',outside);cancelAnimationFrame(frame);};},[trackMenu]);
   useEffect(()=>setTrackMenu(undefined),[props.project,props.instrumentFilter]);
-  const [audioMenu,setAudioMenu]=useState<{clip:AudioClip;x:number;y:number;processing?:boolean}>();
-  const [regionMenu, setRegionMenu] = useState<{ region: Region; x: number; y: number }>();
-  useEffect(() => { if (!regionMenu) return; const close = () => setRegionMenu(undefined); const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }; window.addEventListener('click', close); window.addEventListener('keydown', key, true); return () => { window.removeEventListener('click', close); window.removeEventListener('keydown', key, true); }; }, [regionMenu]);
+  const [audioMenu,setAudioMenu]=useState<{clip:AudioClip;x:number;y:number;section?: 'processing' | 'chords' | 'tempo'}>();
+  const [regionMenu, setRegionMenu] = useState<{ region: Region; x: number; y: number; chords?: boolean }>();
+  const clipMenuElement = useRef<HTMLDivElement>(null), clipMenuTrigger = useRef<HTMLElement | null>(null);
+  const clipMenuId = audioMenu?.clip.id ?? regionMenu?.region.id;
+  const closeClipMenu = (restoreFocus = false) => {
+    setAudioMenu(undefined); setRegionMenu(undefined);
+    if (restoreFocus) clipMenuTrigger.current?.focus({ preventScroll: true });
+  };
+  useLayoutEffect(() => {
+    if (!clipMenuId) return;
+    const outside = (event: PointerEvent) => { if (!clipMenuElement.current?.contains(event.target as Node)) closeClipMenu(); };
+    (clipMenuElement.current?.querySelector<HTMLElement>('button:not(:disabled)') ?? clipMenuElement.current)?.focus({ preventScroll: true });
+    document.addEventListener('pointerdown', outside, true);
+    return () => document.removeEventListener('pointerdown', outside, true);
+  }, [clipMenuId]);
+  const [chordMenu, setChordMenu] = useState<{ target: ChordMenuTarget; x: number; y: number; trigger: HTMLElement }>();
+  const chordMenuElement = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!chordMenu) return;
+    chordMenuElement.current?.querySelector('button')?.focus();
+    const dismiss = (event: PointerEvent) => {
+      if (!chordMenuElement.current?.contains(event.target as Node)) setChordMenu(undefined);
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [chordMenu]);
+  useEffect(() => setChordMenu(undefined), [props.project, props.showChordTrack]);
   useEffect(() => { setRegionMenu(undefined); setAudioMenu(undefined); }, [props.project]);
-  const showRegionMenu = (region: Region, x: number, y: number) => { setAudioMenu(undefined); setRegionMenu({ region, x: Math.max(0, Math.min(x, window.innerWidth - 245)), y: Math.max(0, Math.min(y, window.innerHeight - 270)) }); };
-  useEffect(()=>{if(!audioMenu)return;const close=()=>setAudioMenu(undefined);const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();}};window.addEventListener('click',close);window.addEventListener('keydown',key,true);return()=>{window.removeEventListener('click',close);window.removeEventListener('keydown',key,true);};},[audioMenu]);
-  const showAudioMenu=(clip:AudioClip,x:number,y:number)=>{setRegionMenu(undefined);setAudioMenu({clip,x:Math.max(0,Math.min(x,window.innerWidth-245)),y:Math.max(0,Math.min(y,window.innerHeight-348))});};
+  const showRegionMenu = (region: Region, x: number, y: number) => {
+    clipMenuTrigger.current = document.activeElement as HTMLElement | null;
+    setAudioMenu(undefined); setRegionMenu({ region, x, y });
+  };
+  const showAudioMenu = (clip: AudioClip, x: number, y: number) => {
+    clipMenuTrigger.current = document.activeElement as HTMLElement | null;
+    setRegionMenu(undefined); setAudioMenu({ clip, x, y });
+  };
   const { project, zoom, meter } = props, scale = zoom / project.ppq, end = playbackEndTick(project, props.referencePeaks?.duration);
-  const visibleTracks = useMemo(() => filterTracks(project.tracks, props.instrumentFilter ?? '').filter(t=>!project.tracks.find(p=>p.id===t.parentTrackId)?.audioGroup?.collapsed), [project.tracks, props.instrumentFilter]);
+  function showChordMenu(target: ChordMenuTarget, trigger: HTMLElement, x: number, y: number) {
+    setTrackMenu(undefined);
+    setAudioMenu(undefined);
+    setRegionMenu(undefined);
+    if (!('tick' in target)) props.onSelectGlobalChord?.(target);
+    setChordMenu({ target, trigger, x, y });
+  }
+  const visibleTracks = useMemo(() => filterTracks(project.tracks, props.instrumentFilter ?? '').filter(track => !audioTrackParents(project.tracks, track).some(parent => parent.audioGroup?.collapsed)), [project.tracks, props.instrumentFilter]);
   const trackNumbers = useMemo(() => new Map(project.tracks.map((track, index) => [track.id, index + 1])), [project.tracks]);
   const previewIndexes = useRef<ArrangementNoteCache | null>(null);
   if (!previewIndexes.current) previewIndexes.current = new ArrangementNoteCache();
@@ -301,7 +376,7 @@ export function Arrangement(props: Props) {
   const selectedHeader=visibleTracks.find(t=>t.id===props.selectedTrack);
   const canDeleteHeader = useMemo(() => !!selectedHeader && !trackDeleteScope(project, selectedHeader.id).lockReason, [project, selectedHeader]);
   const menuDeleteCheck=useMemo(()=>trackMenu?inspectTrackDelete(project,trackMenu.id,new Set(visibleTracks.map(t=>t.id))):undefined,[project,trackMenu?.id,visibleTracks]);
-  const referenceAsset = project.assets.find(asset => asset.id === project.reference?.assetId), referenceHeight = referenceAsset ? 52 : 0;
+  const referenceAsset = project.assets.find(asset => asset.id === project.reference?.assetId), referenceHeight = (referenceAsset ? 52 : 0) + (props.showChordTrack ? 44 : 0);
   const [previewExtent, setPreviewExtent] = useState<{ owner: object; end: number } | null>(null);
   const [trackDrop, setTrackDrop] = useState<{ owner: object; trackId?: string; blocked: boolean } | null>(null);
   const [groupPreview, setGroupPreview] = useState<ArrangementGroupPreview | null>(null);
@@ -312,17 +387,23 @@ export function Arrangement(props: Props) {
     ? previous?.owner === owner ? null : previous
     : previous?.owner === owner && previous.end === endTick ? previous : { owner, end: endTick });
   const structureEnd=Math.max((project.sections??[]).reduce((v,s)=>Math.max(v,s.start+s.length),0),(project.markers??[]).reduce((v,m)=>Math.max(v,m.tick),0));
-  const lastEvent = project.timeSignatures.reduce((last, event) => Math.max(last, event.tick), project.tempos.reduce((last, event) => Math.max(last, event.tick), Math.max(end, structureEnd, previewExtent?.end ?? 0, props.cycleRange?.end ?? 0)));
+  const lastEvent = project.timeSignatures.reduce((last, event) => Math.max(last, event.tick), project.tempos.reduce((last, event) => Math.max(last, event.tick), Math.max(end, project.chordTrack?.at(-1)?.end ?? 0, structureEnd, previewExtent?.end ?? 0, props.cycleRange?.end ?? 0)));
   const extent = meter.at(meter.at(lastEvent).barEnd).barEnd;
   const scroll = useRef<HTMLDivElement>(null), headers = useRef<HTMLDivElement>(null);
   const trackHeaders = useRef<HTMLDivElement>(null);
+  const chordLane = useRef<HTMLDivElement>(null);
+  const acceptsChordDrop = (x: number, y: number) => !!current.current.onMidiChordAction
+    && !!chordLane.current?.contains(document.elementFromPoint(x, y));
   const ruler = useRef<HTMLDivElement>(null), rulerDrag = useRef<{ pointer: number; x: number; originX: number; anchor: number; kind: 'seek' | 'cycle'; project: Project; meter: MeterMap; scale: number; step: number; owner?: object; stop: () => void } | null>(null), rulerAnimation = useRef(0);
   const [cyclePreview, setCyclePreview] = useState<{ start: number; end: number }>();
   const cycleBand = useRef<HTMLElement>(null);
+  const [fileDragOver, setFileDragOver] = useState(false);
   const current = useRef(props); current.current = props;
   const [viewport, setViewport] = useState({ left: 0, top: 0, width: 900, height: 230, direction: 0 });
   const syncViewport = () => {
-    const element = scroll.current; if (!element) return;
+    const element = scroll.current;
+    // A hidden workspace has a zero-sized layout. Retain the last visible paint.
+    if (!element?.clientWidth) return;
     if (headers.current) headers.current.scrollTop = element.scrollTop;
     const { scrollLeft: left, scrollTop: top, clientWidth: width, clientHeight: height } = element;
     setViewport(value => value.left === left && value.top === top && value.width === width && value.height === height
@@ -365,6 +446,8 @@ export function Arrangement(props: Props) {
   }, []);
   const marks = useMemo(() => meter.grid(left / scale, (left + viewport.width) / scale, scale), [meter, left, viewport.width, scale]);
   const step = props.snap ? project.ppq * 4 / props.snap : 1;
+  const chordGesture = useChordGroupGesture({ project, meter, scale, step, lane: chordLane, scroll,
+    owner: props.gestureOwner, getOwner: props.getGestureOwner, onCommit: props.onEditChordGroup, onExtent: onPreviewExtent });
   const selectedRegionIds = props.selectedRegions ?? new Set(props.selectedRegion ? [props.selectedRegion] : []);
   const groupContext = useRef<ArrangementGestureContext>({ project, tracks: visibleTracks, selected: selectedRegionIds, primary: props.selectedRegion,
     scale, meter, step, trackTop: 26 + referenceHeight, scroll: scroll.current, owner: props.gestureOwner, liveOwner: props.getGestureOwner, preset: props.preset, copyAllowed: !!props.onRegionGroupCopy });
@@ -380,6 +463,8 @@ export function Arrangement(props: Props) {
     select: (ids, primary) => current.current.onRegionSelection?.(ids, primary),
     commit: changes => current.current.onRegionGroupChange?.(changes),
     copy: changes => current.current.onRegionGroupCopy?.(changes),
+    acceptsChordDrop,
+    dropChords: (region, ids) => current.current.onMidiChordAction?.(region, 'drop-chords', ids),
     message: message => current.current.onGestureMessage?.(message),
   });
   useLayoutEffect(() => { groupGesture.current!.refresh(); });
@@ -450,7 +535,28 @@ export function Arrangement(props: Props) {
       <Crosshair size={14} aria-hidden="true" />复制 Agent 编辑位置
     </button>;
   }
-  return <div className="arrangement" onDragOver={e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect='copy';}}} onDrop={e=>{const drop=props.onFilesDrop??props.onAudioDrop;if(!drop)return;e.preventDefault();e.stopPropagation();const el=scroll.current;if(!el)return;const bounds=el.getBoundingClientRect();if(e.clientX<bounds.left||e.clientX>bounds.right){const files=Array.from(e.dataTransfer.files);if(props.onFilesDrop&&files.some(file=>/\.(nbsx|nbs|mid|midi|flp)$/i.test(file.name))){drop(files,props.playhead);return;}props.onGestureMessage?.('请拖到编曲时间线或其下方空白区域。');return;}const tick=Math.max(0,meter.snap((e.clientX-bounds.left+el.scrollLeft)/scale,step));const lane=(e.target as Element).closest('[data-track-id]');drop(Array.from(e.dataTransfer.files),tick,lane?.getAttribute('data-track-id')??undefined);}} tabIndex={0} role="region" aria-label="编曲区" onFocus={props.onFocus} onPointerDownCapture={e => {
+  const dropFiles = props.onFilesDrop ?? props.onAudioDrop;
+  return <div className="arrangement" data-file-drag-over={fileDragOver || undefined} onDragOver={event => {
+    if (!dropFiles || !event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'copy';
+    setFileDragOver(true);
+  }} onDragLeave={event => {
+    if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFileDragOver(false);
+  }} onDrop={event => {
+    setFileDragOver(false);
+    const files = Array.from(event.dataTransfer.files);
+    if (!dropFiles || !files.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const timeline = scroll.current, bounds = timeline?.getBoundingClientRect();
+    const tick = timeline && bounds && event.clientX >= bounds.left && event.clientX <= bounds.right
+      ? Math.max(0, meter.snap((event.clientX - bounds.left + timeline.scrollLeft) / scale, step))
+      : props.playhead;
+    const track = (event.target as Element).closest('[data-track-id]');
+    dropFiles(files, tick, track?.getAttribute('data-track-id') ?? undefined);
+  }} tabIndex={0} role="region" aria-label="编曲区" onFocus={props.onFocus} onPointerDownCapture={e => {
     if(e.button!==0)return;
     props.onFocus();
     // Keep native controls focused, including controls that prevent pointer defaults.
@@ -458,8 +564,19 @@ export function Arrangement(props: Props) {
     const control = (e.target as Element).closest<HTMLElement>('button,input,select,textarea,a[href],[contenteditable]:not([contenteditable="false"]),[tabindex]');
     (control ?? e.currentTarget).focus({ preventScroll: true });
   }}>
-    <div className="track-headers" ref={trackHeaders}><div className="track-caption"><span>轨道</span><span style={{display:'flex',gap:10,alignItems:'center'}}><button type="button" aria-label="删除选中轨道" disabled={!selectedHeader||!canDeleteHeader||!props.onTrackDelete} title={selectedHeader?`删除 ${selectedHeader.name}${selectedHeader.audioGroup?' 及全部子轨':''}，可撤销`: '请先选择轨道'} onClick={()=>selectedHeader&&props.onTrackDelete?.(selectedHeader.id)}>删除</button><button aria-label="添加轨道" title="添加轨道" onClick={props.onAddTrack}><Plus size={14} /></button></span></div>
-      <div className="track-header-list" ref={headers}>{referenceAsset && project.reference && <ReferenceHeader name={referenceAsset.name} reference={project.reference} ppq={project.ppq} contextKey={project.id} gestureOwner={props.gestureOwner} getGestureOwner={props.getGestureOwner} onNumberPending={props.onNumberPending} onChange={props.onReferenceChange} onRemove={props.onReferenceRemove} />}{visibleTracks.map(track => <div className={`track-header ${props.selectedTrack === track.id ? 'active' : ''}`} role="group" aria-label={`轨道 ${trackNumbers.get(track.id)} · ${track.name}`} key={track.id} data-testid="track-header" data-track-id={track.id} style={{ '--track-color': track.color } as React.CSSProperties} title="单击选择；右键打开轨道菜单；轨道焦点下 Delete 删除。鼓组轨可双击编辑预置。" tabIndex={0} onPointerDown={e=>{if(e.button===2)e.preventDefault();}} onFocus={e=>{if(e.target===e.currentTarget || (e.target as HTMLElement).classList.contains('track-name-button'))props.onTrack(track);}} onContextMenu={e=>{e.preventDefault();e.stopPropagation();showTrackMenu(track,e.clientX,e.clientY);}} onKeyDown={e=>{
+    <div className="track-headers" ref={trackHeaders}>
+      <div className="track-caption">
+        <span>轨道</span>
+        <div className="track-caption-actions">
+          <button type="button" aria-label="和弦轨" title="显示或隐藏全局和弦轨" aria-pressed={!!props.showChordTrack} onClick={props.onToggleChordTrack}>和弦</button>
+          {props.onAddDrumTrack && <button type="button" aria-label="添加鼓组轨道" title="添加鼓组轨道" onClick={props.onAddDrumTrack}><Plus size={11} />鼓组</button>}
+          <button type="button" aria-label="删除选中轨道" disabled={!selectedHeader || !canDeleteHeader || !props.onTrackDelete} title={selectedHeader ? `删除 ${selectedHeader.name}${selectedHeader.audioGroup ? ' 及全部子轨' : ''}，可撤销` : '请先选择轨道'} onClick={() => selectedHeader && props.onTrackDelete?.(selectedHeader.id)}>删除</button>
+          <button className="new-track-button" aria-label="添加轨道" title="添加轨道" onClick={props.onAddTrack}><Plus size={15} /></button>
+        </div>
+      </div>
+      <div className="track-header-list" ref={headers}>{props.showChordTrack && <div className="chord-track-header"><span>全局 · 和弦</span>
+        <button type="button" aria-label="在播放头添加和弦" title="在播放头添加和弦" disabled={!props.onCreateGlobalChord} onClick={() => props.onCreateGlobalChord?.()}><Plus size={14} /></button>
+      </div>}{referenceAsset && project.reference && <ReferenceHeader name={referenceAsset.name} reference={project.reference} ppq={project.ppq} contextKey={project.id} gestureOwner={props.gestureOwner} getGestureOwner={props.getGestureOwner} onNumberPending={props.onNumberPending} onChange={props.onReferenceChange} onRemove={props.onReferenceRemove} />}{visibleTracks.map(track => <div className={`track-header ${props.selectedTrack === track.id ? 'active' : ''}`} role="group" aria-label={`轨道 ${trackNumbers.get(track.id)} · ${track.name}`} key={track.id} data-testid="track-header" data-track-id={track.id} style={{ '--track-color': track.color, '--stack-indent': `${audioTrackParents(project.tracks, track).length * 7}px` } as React.CSSProperties} title="单击选择；右键打开轨道菜单；轨道焦点下 Delete 删除。鼓组轨可双击编辑预置。" tabIndex={0} onPointerDown={e=>{if(e.button===2)e.preventDefault();}} onFocus={e=>{if(e.target===e.currentTarget || (e.target as HTMLElement).classList.contains('track-name-button'))props.onTrack(track);}} onContextMenu={e=>{e.preventDefault();e.stopPropagation();showTrackMenu(track,e.clientX,e.clientY);}} onKeyDown={e=>{
         if(e.target!==e.currentTarget && !(e.target as HTMLElement).classList.contains('track-name-button'))return;
         if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){e.preventDefault();e.stopPropagation();const b=e.currentTarget.getBoundingClientRect();showTrackMenu(track,b.left,b.bottom);}
         else if((e.key==='Delete'||e.key==='Backspace')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey){e.preventDefault();e.stopPropagation();if(e.repeat)return;props.onTrackDelete?.(track.id);}
@@ -514,6 +631,68 @@ export function Arrangement(props: Props) {
           {displayedCycle && <i ref={cycleBand} data-testid="arrangement-cycle-range" aria-label={`循环范围 ${meter.format(displayedCycle.start)} 至 ${meter.format(displayedCycle.end)}`} style={{ position: 'absolute', left: displayedCycle.start * scale, width: Math.max(1, (displayedCycle.end - displayedCycle.start) * scale), top: 0, height: 10, background: cyclePreview || props.cycleEnabled ? 'var(--accent)' : 'var(--fg-muted)', opacity: cyclePreview || props.cycleEnabled ? .9 : .5, border: '1px solid var(--accent-border)', pointerEvents: 'none' }} />}
           {marks.map(mark => <span key={mark.tick} className={mark.kind} data-tick={mark.tick} data-bar={mark.bar} title={mark.signature ? `${mark.label} · ${mark.signature}` : meter.format(mark.tick)} style={{ left: mark.tick * scale }}>{mark.kind === 'bar' ? mark.label : ''}{mark.signature && (meter.at(mark.tick).barEnd - mark.tick) * scale > 70 && <em className="meter-change">{mark.signature}</em>}</span>)}
         </div>
+        {props.showChordTrack && <div ref={chordLane} className={`chord-track-lane${groupPreview?.chordDrop ? ' chord-drop-target' : ''}`} data-chord-track role="group" aria-label="全局和弦轨" tabIndex={-1}
+          title="右键空白处创建和弦，或拖入音频或 MIDI 片段"
+          onPointerMove={chordGesture.move} onPointerUp={chordGesture.end} onPointerCancel={chordGesture.cancel} onLostPointerCapture={chordGesture.cancel}
+          onKeyDown={event => {
+            if (isChordDeleteKey(event)) { event.preventDefault(); event.stopPropagation(); }
+          }}
+          onContextMenu={event => {
+            if (!props.onCreateGlobalChord) return;
+            event.preventDefault(); event.stopPropagation();
+            const tick = Math.max(0, (event.clientX - event.currentTarget.getBoundingClientRect().left) / scale);
+            showChordMenu({ tick: meter.barSnap(tick, 'floor') }, event.currentTarget, event.clientX, event.clientY);
+          }}>
+          {!project.chordTrack?.length && <span className="chord-track-hint">点按加号添加和弦，或拖入片段进行分析</span>}
+          {project.chordTrack?.filter(group => group.end * scale >= left && group.start * scale <= left + viewport.width).map(group =>
+            <div key={group.start} className="chord-track-group" aria-label={group.name} data-group-start={group.start}
+              style={{ left: group.start * scale, width: (group.end - group.start) * scale, opacity: chordGesture.preview?.group === group && chordGesture.preview.edit !== 'copy' ? .35 : undefined }}>
+              <button type="button" className="chord-track-grip" aria-label={`和弦组 ${group.name}`} title="拖动移动和弦组，Option 拖动复制，拖动两端裁剪"
+                onFocus={() => props.onSelectGlobalChord?.()} onPointerDown={event => chordGesture.start(event, group)}>
+                <span className="chord-group-edge" data-chord-group-edge="start" />
+                {group.name}
+                <span className="chord-group-edge" data-chord-group-edge="end" />
+              </button>
+              {group.chords.map(chord => <button type="button" className="chord-track-symbol" key={chord.start} title={`${chord.name} · ${meter.format(chord.start)} · 双击编辑`}
+                aria-pressed={props.selectedGlobalChord?.groupStart === group.start && props.selectedGlobalChord.chordStart === chord.start}
+                style={{ left: (chord.start - group.start) * scale, width: (chord.end - chord.start) * scale }}
+                onFocus={() => props.onSelectGlobalChord?.({ groupStart: group.start, chordStart: chord.start })}
+                onDoubleClick={() => props.onEditGlobalChord?.(group.start, chord.start)}
+                onContextMenu={event => {
+                  if (!props.onEditGlobalChord) return;
+                  event.preventDefault(); event.stopPropagation();
+                  showChordMenu({ groupStart: group.start, chordStart: chord.start }, event.currentTarget, event.clientX, event.clientY);
+                }} onKeyDown={event => {
+                  if (props.onDeleteGlobalChord && isChordDeleteKey(event)) {
+                    event.preventDefault(); event.stopPropagation();
+                    if (!event.repeat) {
+                      chordLane.current?.focus({ preventScroll: true });
+                      props.onDeleteGlobalChord(group.start, chord.start);
+                    }
+                    return;
+                  }
+                  if (!props.onEditGlobalChord || event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                  event.preventDefault(); event.stopPropagation();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  showChordMenu({ groupStart: group.start, chordStart: chord.start }, event.currentTarget, rect.left, rect.bottom);
+                }}>{chord.name}</button>)}
+            </div>
+          )}
+          {chordGesture.preview && (() => {
+            const { group, edit, start, end } = chordGesture.preview;
+            const moving = edit === 'move' || edit === 'copy', delta = moving ? start - group.start : 0;
+            const chords = moving ? group.chords : group.trimSource?.chords ?? group.chords;
+            return <div className="chord-track-group chord-group-preview" aria-hidden="true" data-chord-group-preview={edit}
+              style={{ left: start * scale, width: (end - start) * scale }}>
+              <span className="chord-track-grip">{group.name}</span>
+              {chords.map(chord => {
+                const left = Math.max(start, chord.start + delta), right = Math.min(end, chord.end + delta);
+                return right > left && <span className="chord-track-symbol" key={chord.start}
+                  style={{ left: (left - start) * scale, width: (right - left) * scale }}>{chord.name}</span>;
+              })}
+            </div>;
+          })()}
+        </div>}
         {referenceAsset && <ReferenceLane appearance={props.appearance} project={project} name={referenceAsset.name} peaks={props.referencePeaks} meter={meter} step={step} scale={scale} scroll={scroll} left={left} width={viewport.width} gestureOwner={props.gestureOwner} getGestureOwner={props.getGestureOwner} onPreviewExtent={onPreviewExtent} onChange={props.onReferenceChange} onSeek={props.onSeek} />}
         {visibleTracks.map((track, index) => <div className={`arrangement-lane ${track.muted ? 'muted' : ''}${dropTarget?.trackId === track.id ? dropTarget.blocked ? ' track-drop-blocked' : ' track-drop-target' : ''}`} tabIndex={-1} key={track.id} data-track-id={track.id} title="拖动空白框选片段；Shift 点击片段增减选择；Ctrl 从任意位置框选；双击空白创建片段" onContextMenu={event => {
             if (event.target !== event.currentTarget) return;
@@ -521,12 +700,17 @@ export function Arrangement(props: Props) {
             const tick = Math.max(0, Math.round((event.clientX - event.currentTarget.getBoundingClientRect().left) / scale));
             showTrackMenu(track, event.clientX, event.clientY, tick);
           }} onPointerDown={event => { if (event.target === event.currentTarget) beginMarquee(event); }} onDoubleClick={e => { if (e.target !== e.currentTarget || track.locked || track.kind==='audio') return; const bounds = e.currentTarget.getBoundingClientRect(); props.onCreateRegion(track.id, meter.barSnap((e.clientX - bounds.left) / scale, 'floor')); }}>
-          {(project.audioClips??[]).filter(c=>c.trackId===track.id).map(clip=><AudioRegion key={clip.id} project={project} clip={clip} scale={scale} viewportLeft={left} viewportWidth={viewport.width} meter={meter} step={step} selected={props.selectedAudioClips?.has(clip.id)} peaks={props.audioPeaks?.[clip.assetId]} onSelect={additive=>{if(!props.onAudioSelect){props.onTrack(track);return;}const ids=new Set(additive?props.selectedAudioClips:[]);if(additive&&ids.has(clip.id))ids.delete(clip.id);else ids.add(clip.id);props.onAudioSelect(ids,ids.has(clip.id)?clip.id:ids.values().next().value);}} onMove={(id,start,target)=>props.onAudioMove?.(id,start,target)} onMenu={showAudioMenu}/>)}
+          {(project.audioClips??[]).filter(c=>c.trackId===track.id).map(clip=><AudioRegion key={clip.id} project={project} clip={clip} scale={scale} viewportLeft={left} viewportWidth={viewport.width} meter={meter} step={step} selected={props.selectedAudioClips?.has(clip.id)} peaks={props.audioPeaks?.[clip.assetId]} onSelect={additive=>{if(!props.onAudioSelect){props.onTrack(track);return;}const ids=new Set(additive?props.selectedAudioClips:[]);if(additive&&ids.has(clip.id))ids.delete(clip.id);else ids.add(clip.id);props.onAudioSelect(ids,ids.has(clip.id)?clip.id:ids.values().next().value);}} onMove={(id,start,target)=>props.onAudioMove?.(id,start,target)} onTrim={props.onAudioTrim} onChordDrop={props.onAudioAction ? () => props.onAudioAction?.(clip,'drop-chords') : undefined} onMenu={showAudioMenu}/>)}
           {(regionsByTrack.get(track.id) ?? []).map(region => {
             const pattern = patternsById.get(region.patternId); if (!pattern) return null;
             const laneTop = 26 + referenceHeight + index * 52;
             return <RegionClip key={region.id} appearance={props.appearance} pattern={pattern} region={region} track={track} tracks={visibleTracks} trackTop={26 + referenceHeight} scale={scale} meter={meter} step={step} selected={shownSelection.has(region.id)} selectedRegions={selectedRegionIds}
-              preset={props.preset} onCopy={props.onRegionGroupCopy} onContextMenu={showRegionMenu} externalPreview={groupPreview?.regions?.get(region.id)} externalLabel={groupPreview?.kind === 'move' && region.id === props.selectedRegion ? groupPreview.message ?? `移动 ${selectedRegionIds.size} 个片段` : undefined}
+              preset={props.preset} onCopy={props.onRegionGroupCopy} onContextMenu={showRegionMenu}
+              onChordDrop={(item, x, y) => {
+                if (!acceptsChordDrop(x, y)) return false;
+                props.onMidiChordAction?.(item, 'drop-chords', new Set([item.id]));
+                return true;
+              }} externalPreview={groupPreview?.regions?.get(region.id)} externalLabel={groupPreview?.kind === 'move' && region.id === props.selectedRegion ? groupPreview.message ?? `移动 ${selectedRegionIds.size} 个片段` : undefined}
               isGroupGestureActive={() => groupGesture.current!.busy} onMarqueeStart={props.onRegionSelection ? beginMarquee : undefined}
               onToggleSelect={props.onRegionSelection ? toggleRegion : undefined} onSelectOnly={props.onRegionSelection ? region => props.onRegionSelection!(new Set([region.id]), region.id) : undefined}
               onGroupMoveStart={props.onRegionGroupChange ? (event, region) => groupGesture.current!.startMove(event, region) : undefined}
@@ -538,21 +722,120 @@ export function Arrangement(props: Props) {
         {groupPreview?.box && <div className="arrangement-selection-box" data-testid="region-marquee" style={groupPreview.box} />}
         {groupPreview?.message && <div className="arrangement-group-status" role="status">{groupPreview.message}</div>}
         <div className="arrangement-playhead" style={{ left: props.playhead * scale }}><i /></div>
+        {!props.instrumentFilter && <div className="audio-drop-zone" style={{top:visibleTracks.length*52+referenceHeight+30}} data-testid="audio-drop-zone">拖入音频新建轨道 <span>{ARRANGEMENT_AUDIO_FORMAT_LABEL}</span></div>}
         {!visibleTracks.length ? <div className="arrangement-empty" role="status" style={{ top: 26 + referenceHeight + 16 }}>{props.instrumentFilter ? '没有使用所选音色的轨道' : '尚无轨道，请添加轨道'}</div> : !project.regions.length && !project.audioClips?.length && <div className="arrangement-empty">双击轨道空白处创建片段</div>}
       </div>
     </div>
-    {trackMenu && (()=>{const track=project.tracks.find(t=>t.id===trackMenu.id);if(!track||!menuDeleteCheck)return null;const children=project.tracks.filter(t=>t.parentTrackId===track.id),inspection=menuDeleteCheck,clips=project.audioClips?.filter(c=>c.trackId===track.id)??[];
-      return <div ref={trackMenuElement} tabIndex={-1} className="audio-region-menu track-context-menu" data-glass-surface="menu" role="menu" aria-label={`轨道菜单 ${track.name}`} style={{left:trackMenu.x,top:trackMenu.y,width:260}} onPointerDown={e=>e.stopPropagation()} onContextMenu={e=>e.preventDefault()} onKeyDown={e=>{e.stopPropagation();const buttons=[...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])')],i=buttons.indexOf(document.activeElement as HTMLButtonElement);if(e.key==='Escape'){e.preventDefault();closeTrackMenu();}else if(e.key==='Tab')setTrackMenu(undefined);else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();buttons[(i+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}}}>
+    {trackMenu && (()=>{const track=project.tracks.find(t=>t.id===trackMenu.id);if(!track||!menuDeleteCheck)return null;const children=audioTrackChildren(project.tracks, track.id),inspection=menuDeleteCheck,clips=project.audioClips?.filter(c=>c.trackId===track.id)??[];
+      return <div ref={trackMenuElement} tabIndex={-1} className="audio-region-menu context-menu track-context-menu" data-glass-surface="menu" role="menu" aria-label={`轨道菜单 ${track.name}`} style={{ "--context-x": trackMenu.x + "px", "--context-y": trackMenu.y + "px" } as React.CSSProperties} onPointerDown={e=>e.stopPropagation()} onContextMenu={e=>e.preventDefault()} onKeyDown={e=>{e.stopPropagation();const buttons=[...e.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])')],i=buttons.indexOf(document.activeElement as HTMLButtonElement);if(e.key==='Escape'){e.preventDefault();closeTrackMenu();}else if(e.key==='Tab')setTrackMenu(undefined);else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();buttons[(i+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}}}>
       <strong title={track.name}>轨道：{track.name}</strong>
       {agentTargetItem({kind:'track',id:track.id,tick:trackMenu.tick})}
       {track.drumPresetId&&<button role="menuitem" disabled={track.locked} onClick={()=>{setTrackMenu(undefined);props.onTrackOpen?.(track);}}>编辑鼓组预置…</button>}
+      {track.kind === 'audio' && !track.audioGroup && props.onImportAudio && <button role="menuitem" disabled={track.locked}
+        onClick={() => { setTrackMenu(undefined); props.onImportAudio?.(track.id); }}>导入音频文件…</button>}
       {clips.length===1&&<button role="menuitem" onClick={()=>{setTrackMenu(undefined);showAudioMenu(clips[0],trackMenu.x,trackMenu.y);}}>片段处理…</button>}
       <button role="menuitem" disabled={!inspection.ok||!props.onTrackDelete} title={inspection.ok?'可撤销，保留磁盘音频':inspection.reason} onClick={()=>{if(current.current.project!==trackMenu.owner)return;setTrackMenu(undefined);props.onTrackDelete?.(track.id);}}>{track.audioGroup?`删除分轨组及 ${children.length} 条子轨`:'删除轨道'}</button>
       <small>{track.audioGroup?'同时删除全部子轨及其片段。':'删除此轨道及其片段。'}磁盘资源保留，可撤销。{!inspection.ok&&inspection.reason}</small>
       </div>;})()}
-    {audioMenu && <div className="audio-region-menu" data-glass-surface="menu" role="menu" aria-label={`音频片段菜单 ${audioMenu.clip.name}`} style={{left:audioMenu.x,top:audioMenu.y}} onClick={e=>e.stopPropagation()}><strong title={audioMenu.clip.name}>{audioMenu.clip.name}</strong>{agentTargetItem({kind:'audio',id:audioMenu.clip.id})}<button role="menuitem" onClick={()=>setAudioMenu({...audioMenu,processing:!audioMenu.processing})}>处理 ▸</button>{audioMenu.processing&&<><button role="menuitem" disabled={project.tracks.find(t=>t.id===audioMenu.clip.trackId)?.locked} onClick={()=>{props.onAudioAction?.(audioMenu.clip,'split');setAudioMenu(undefined);}}>分轨分析…</button><button role="menuitem" onClick={()=>{props.onAudioAction?.(audioMenu.clip,'chords');setAudioMenu(undefined);}}>分析和弦与速度…</button></>}<button role="menuitem" onClick={()=>{props.onAudioAction?.(audioMenu.clip,'mute');setAudioMenu(undefined);}}>{audioMenu.clip.muted?'取消片段静音':'静音片段'}</button><button role="menuitem" onClick={()=>{props.onAudioAction?.(audioMenu.clip,'relink');setAudioMenu(undefined);}}>重新定位音频素材…</button><button role="menuitem" onClick={()=>{props.onAudioAction?.(audioMenu.clip,'delete');setAudioMenu(undefined);}}>删除片段</button><small>位置 {meter.format(audioMenu.clip.start)} · {audioMenu.clip.durationSeconds.toFixed(2)} 秒。仅处理此片段可见范围，不影响同轨其他片段。</small></div>}
-    {regionMenu && <div className="audio-region-menu" data-glass-surface="menu" role="menu" aria-label={`片段菜单 ${patternsById.get(regionMenu.region.patternId)?.name ?? ''}`} style={{left:regionMenu.x,top:regionMenu.y}} onClick={event=>event.stopPropagation()}><strong>{patternsById.get(regionMenu.region.patternId)?.name}</strong>
-      {agentTargetItem({kind:'region',id:regionMenu.region.id})}
-      {props.onRegionAction && ([['copy','复制片段'],['cut','剪切片段'],['paste','在播放头粘贴'],['duplicate','独立复制'],['delete','删除所选片段']] as const).map(([action,label])=><button key={action} role="menuitem" disabled={action!=='copy'&&!!project.tracks.find(track=>track.id===regionMenu.region.trackId)?.locked} onClick={()=>{props.onRegionAction?.(regionMenu.region,action);setRegionMenu(undefined);}}>{label}</button>)}</div>}
+    {chordMenu && (() => {
+      const { target, trigger, x, y } = chordMenu;
+      const close = (focusTarget = trigger) => {
+        focusTarget.focus({ preventScroll: true });
+        setChordMenu(undefined);
+      };
+      return <div ref={chordMenuElement} className="audio-region-menu context-menu" data-chord-menu data-glass-surface="menu" role="menu" aria-label="全局和弦菜单"
+        style={{ "--context-x": x + "px", "--context-y": y + "px" } as React.CSSProperties} onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setChordMenu(undefined);
+        }} onKeyDown={event => {
+          if (isChordDeleteKey(event)) { event.preventDefault(); event.stopPropagation(); return; }
+          if (event.key === 'Escape') close();
+          else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')];
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+          } else return;
+          event.preventDefault(); event.stopPropagation();
+        }}>
+        {'tick' in target ? <button type="button" role="menuitem" onClick={() => {
+          close();
+          props.onCreateGlobalChord?.(target.tick);
+        }}>创建和弦</button> : <>
+          <button type="button" role="menuitem" onClick={() => {
+            close();
+            props.onEditGlobalChord?.(target.groupStart, target.chordStart);
+          }}>编辑和弦…</button>
+          {props.onDeleteGlobalChord && <button type="button" role="menuitem" onClick={() => {
+            close(chordLane.current ?? trigger);
+            props.onDeleteGlobalChord?.(target.groupStart, target.chordStart);
+          }}>删除和弦</button>}
+        </>}
+      </div>;
+    })()}
+    {audioMenu && (() => {
+      const { clip, section } = audioMenu;
+      const locked = project.tracks.find(track => track.id === clip.trackId)?.locked;
+      const splitIds = props.selectedAudioClips?.has(clip.id) ? props.selectedAudioClips : new Set([clip.id]);
+      const cut = planAudioSplit(project, splitIds, props.playhead, new Set(visibleTracks.map(track => track.id)));
+      const multipleSources = splitIds.size > 1;
+      const act = (action: Parameters<NonNullable<Props['onAudioAction']>>[1]) => {
+        setAudioMenu(undefined);
+        props.onAudioAction?.(clip, action);
+      };
+      return <div ref={clipMenuElement} tabIndex={-1} className="audio-region-menu context-menu" data-glass-surface="menu" role="menu" aria-label={`音频片段菜单 ${clip.name}`} style={{ "--context-x": audioMenu.x + "px", "--context-y": audioMenu.y + "px" } as React.CSSProperties} onKeyDown={event => navigateClipMenu(event, () => closeClipMenu(true))} onClick={event => event.stopPropagation()}>
+        {agentTargetItem({kind:'audio',id:clip.id})}
+        <div className="context-heading"><strong title={clip.name}>{clip.name}</strong>{clip.tempoAnalysis && <span>{clip.tempoAnalysis.stable === false ? '≈ ' : ''}{clip.tempoAnalysis.bpm} BPM</span>}</div>
+        <div className="context-divider" role="separator" />
+        {props.hasUsedStemSplitter && <button role="menuitem" aria-label="大分轨拆分器（快捷入口）" disabled={locked || multipleSources}
+          title={multipleSources ? '请选择一个音频片段进行分轨。' : undefined} onClick={() => act('split')}>大分轨拆分器…</button>}
+        <button role="menuitem" disabled={!cut.ok} title={cut.ok ? undefined : cut.reason} onClick={() => act('split-at-playhead')}>在播放头拆分片段</button>
+        <button role="menuitem" aria-label="处理 ▸" aria-expanded={section === 'processing'} onClick={() => setAudioMenu({ ...audioMenu, section: section === 'processing' ? undefined : 'processing' })}>处理 {section === 'processing' ? <CaretDown size={12} /> : <CaretRight size={12} />}</button>
+        {section === 'processing' && <button className="region-menu-child" role="menuitem" disabled={locked || multipleSources}
+          title={multipleSources ? '请选择一个音频片段进行分轨。' : undefined} onClick={() => act('split')}>大分轨拆分器…</button>}
+        <button role="menuitem" aria-label="和弦 ▸" aria-expanded={section === 'chords'} onClick={() => setAudioMenu({ ...audioMenu, section: section === 'chords' ? undefined : 'chords' })}>和弦 {section === 'chords' ? <CaretDown size={12} /> : <CaretRight size={12} />}</button>
+        {section === 'chords' && <>
+          <button className="region-menu-child" role="menuitem" disabled={locked} onClick={() => act('chords')}>分析和弦</button>
+          {!!regionChords(clip)?.length && <button className="region-menu-child" role="menuitem" disabled={locked} onClick={() => act('edit-chords')}>编辑片段和弦…</button>}
+          <button className="region-menu-child" role="menuitem" disabled={locked} onClick={() => act('apply-chords')}>将片段和弦应用到和弦轨</button>
+          <button className="region-menu-child" role="menuitem" disabled={locked || !project.chordTrack?.length} onClick={() => act('read-chords')}>应用全局和弦轨的和弦</button>
+        </>}
+        <button role="menuitem" aria-expanded={section === 'tempo'} onClick={() => setAudioMenu({ ...audioMenu, section: section === 'tempo' ? undefined : 'tempo' })}>智能速度 {section === 'tempo' ? <CaretDown size={12} /> : <CaretRight size={12} />}</button>
+        {section === 'tempo' && <>
+          <button className="region-menu-child" role="menuitem" disabled={locked || multipleSources || !window.desktop?.startAudioAssist} onClick={() => act('detect-tempo')}>{clip.tempoAnalysis ? '重新检测曲速与首拍' : '检测曲速与首拍'}</button>
+          <button className="region-menu-child" role="menuitem" disabled={locked || multipleSources || visibleFirstBeat(clip) === undefined} onClick={() => act('align-tempo')}>对齐首拍到小节</button>
+          <button className="region-menu-child" role="menuitem" disabled={locked || multipleSources || visibleFirstBeat(clip) === undefined} onClick={() => act('apply-tempo')}>{clip.tempoAnalysis?.stable === false ? '应用估算曲速并对齐' : '应用曲速并对齐'}</button>
+          {clip.tempoAnalysis && <div className="context-tempo-correction" role="group" aria-label="修正检测曲速">
+            <span>拍速倍数</span>
+            <button role="menuitem" aria-label="将检测曲速减半" disabled={locked || multipleSources || clip.tempoAnalysis.bpm < 90} onClick={() => act('halve-tempo')}>½</button>
+            <button role="menuitem" aria-label="将检测曲速加倍" disabled={locked || multipleSources || clip.tempoAnalysis.bpm > 120} onClick={() => act('double-tempo')}>2×</button>
+          </div>}
+        </>}
+        <div className="context-divider" role="separator" />
+        <button role="menuitem" disabled={locked} onClick={() => act('mute')}>{clip.muted ? '取消片段静音' : '静音片段'}</button>
+        <button role="menuitem" disabled={!window.desktop?.exportAudioRegions} onClick={() => act('export-wav')}>{multipleSources ? '导出所选音频片段为 WAV…' : '导出音频片段为 WAV…'}</button>
+        <button role="menuitem" onClick={() => act('relink')}>重新定位音频素材…</button>
+        <button className="context-danger" role="menuitem" disabled={locked} onClick={() => act('delete')}>删除片段</button>
+        <small>位置 {meter.format(clip.start)} · {clip.durationSeconds.toFixed(2)} 秒</small>
+      </div>;
+    })()}
+    {regionMenu && (() => {
+      const { region, chords } = regionMenu;
+      const locked = !!project.tracks.find(track => track.id === region.trackId)?.locked;
+      const act = (action: RegionChordAction) => { setRegionMenu(undefined); props.onMidiChordAction?.(region, action); };
+      return <div ref={clipMenuElement} tabIndex={-1} className="audio-region-menu context-menu" data-glass-surface="menu" role="menu" aria-label={`片段菜单 ${patternsById.get(region.patternId)?.name ?? ''}`} style={{ "--context-x": regionMenu.x + "px", "--context-y": regionMenu.y + "px" } as React.CSSProperties} onKeyDown={event => navigateClipMenu(event, () => closeClipMenu(true))} onClick={event=>event.stopPropagation()}>
+        <strong>{region.name ?? patternsById.get(region.patternId)?.name}</strong>
+        {agentTargetItem({kind:'region',id:region.id})}
+        {props.onMidiChordAction && <>
+          <button role="menuitem" aria-label="和弦 ▸" aria-expanded={!!chords} onClick={() => setRegionMenu({ ...regionMenu, chords: !chords })}>和弦 {chords ? <CaretDown size={12} /> : <CaretRight size={12} />}</button>
+          {chords && <>
+            <button className="region-menu-child" role="menuitem" disabled={locked} onClick={() => act('chords')}>分析和弦</button>
+            {!!region.chords?.length && <button className="region-menu-child" role="menuitem" disabled={locked} onClick={() => act('edit-chords')}>编辑片段和弦…</button>}
+            <button className="region-menu-child" role="menuitem" disabled={locked} onClick={() => act('apply-chords')}>将片段和弦应用到和弦轨</button>
+            <button className="region-menu-child" role="menuitem" disabled={locked || !project.chordTrack?.length} onClick={() => act('read-chords')}>应用全局和弦轨的和弦</button>
+          </>}
+        </>}
+        {props.onRegionAction && ([['copy','复制片段'],['cut','剪切片段'],['paste','在播放头粘贴'],['duplicate','独立复制'],['delete','删除所选片段']] as const)
+          .map(([action,label]) => <button key={action} role="menuitem" disabled={action!=='copy' && locked} onClick={()=>{props.onRegionAction?.(region,action);setRegionMenu(undefined);}}>{label}</button>)}
+      </div>;
+    })()}
   </div>;
 }

@@ -119,12 +119,16 @@ button, .track-header, .region, canvas { -webkit-user-select: none; user-select:
 .track-instrument-filter select:focus-visible, .track-instrument-filter > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .section-heading.arrangement-heading { height: auto; min-height: 35px; flex-wrap: wrap; gap: 3px 12px; padding-top: 4px; padding-bottom: 4px; }
 .arrangement-heading .arrangement-heading-tools { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.arrangement-heading .menu-trigger.expanded { background: var(--glass-active); color: var(--fg-primary); }
+.arrangement-heading .menu-items { min-width: 155px; }
+.arrangement-heading .menu-items button { width: 100%; font-size: 11px; white-space: nowrap; }
 .arrangement-issue { width: 14px; flex: 0 0 14px; display: inline-flex; align-items: center; color: var(--state-warning); }
 .arrangement-issue-message { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 1100px) { .arrangement-heading .track-instrument-filter > span { display: none; } .arrangement-heading .track-instrument-filter select { width: 120px; } }
 .arrangement { flex: 1; min-height: 0; display: flex; border-bottom: 1px solid var(--border-subtle); }
 .track-headers { width: 208px; flex-shrink: 0; border-right: 1px solid var(--border-subtle); background: var(--glass-control); display: flex; flex-direction: column; overflow: hidden; }
 .track-caption { height: 26px; min-height: 26px; background: var(--glass-control); display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 9px; color: var(--fg-secondary); border-bottom: 1px solid var(--border-subtle); }
+.arrangement[data-file-drag-over] { outline: 2px solid var(--accent); outline-offset: -2px; }
 .track-caption button { padding: 0; border: 0; height: 20px; background: none; }
 .track-header-list { overflow: hidden; flex-shrink: 0; max-height: calc(100% - 26px); }
 .track-header { position: relative; height: 52px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border-subtle); padding: 0 10px; cursor: pointer; }
@@ -356,3 +360,30 @@ button.primary:hover { background: var(--fg-secondary); }
 }
 .command-palette button { width: 100%; display: flex; align-items: center; justify-content: space-between; text-align: left; }
 .command-palette kbd { opacity: .7; }
+
+.chord-track-header,.chord-track-lane {height:44px;border-bottom:1px solid #3d4852;background:#252b35;position:relative}
+.chord-track-header {display:flex;align-items:center;justify-content:space-between;padding:0 12px;font-size:12px;color:#bfccdd}
+.chord-track-header button {display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;background:#394765;color:#e3ebf5}
+.chord-track-hint {position:sticky;left:10px;line-height:44px;color:#a8b8ca;font-size:11px}
+.chord-track-group {position:absolute;top:3px;height:37px;background:#394765;outline:1px solid #6e81a3;border-radius:3px;overflow:hidden}
+.chord-track-group :is(.chord-track-grip,.chord-track-symbol) {position:absolute;min-width:0;padding:0 4px;border-radius:0;text-align:left;overflow:hidden;white-space:nowrap;font-size:11px}
+.chord-track-grip {top:0;left:0;width:100%;height:15px;line-height:15px;border:0;background:#415477;color:#e4ecf9;cursor:grab;touch-action:none}
+.chord-group-edge {position:absolute;top:0;width:min(7px,28%);height:100%;cursor:ew-resize;background:#91a8ca2b}
+.chord-group-edge[data-chord-group-edge=start] {left:0}
+.chord-group-edge[data-chord-group-edge=end] {right:0}
+.chord-track-symbol {top:15px;height:22px;line-height:20px}
+.chord-group-preview {pointer-events:none;z-index:2;outline:1px dashed #a9c6ec}
+.chord-track-group button[aria-pressed=true] {background:#617ba1;color:#fff}
+.audio-region-chords {position:absolute;inset:auto 0 0;height:14px;color:#edf6ff;pointer-events:none}
+.audio-region-chords span {position:absolute;height:100%;background:#25354bd9;border-right:1px solid #b1c2d774;padding:0 3px;overflow:hidden;font-size:10px;white-space:nowrap}
+.audio-region-menu .region-menu-child {padding-left:22px}
+.track-header .track-color {margin-left:var(--stack-indent,0px)}
+
+.chord-drop-target { box-shadow: inset 0 0 0 1px #8abada; background: #284255; }
+.region-chord-editor { display: grid; gap: 8px; max-height: 52vh; overflow: auto; }
+.region-chord-editor label { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(100px, 160px); align-items: center; gap: 12px; }
+
+.audio-region-resize { position: absolute; bottom: 0; width: min(8px, 30%); height: 55%; z-index: 2; cursor: ew-resize; }
+.audio-region-resize.start { left: 0; }
+.audio-region-resize.end { right: 0; }
+.audio-region-resize:hover { background: #ffffff47; }

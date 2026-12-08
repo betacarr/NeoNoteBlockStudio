@@ -27,6 +27,8 @@ export interface Region {
   start: number; length: number; offset: number; loop: boolean;
   /** Split playback borders own expression messages on their right side only. */
   midiEndExclusive?: boolean;
+  /** Chord positions share the region offset's unrolled source coordinates. */
+  chords?: import('./chord-track').ChordRange[];
 }
 export interface DelayEffect {
   enabled: boolean;
@@ -59,6 +61,10 @@ export interface AudioClip {
   id: string; trackId: string; assetId: string; name: string; start: number;
   offsetSeconds: number; durationSeconds: number; muted?: boolean;
   analysis?: import('./audio-assist').AudioWorkspace;
+  tempoAnalysis?: import('./audio-tempo').AudioTempoAnalysis;
+  chords?: import('./audio-assist').AudioChord[];
+  /** Source offset of the first instant represented by chords, before resizing. */
+  chordOriginSeconds?: number;
   separation?: { role: string; sourceClipId: string; model: string };
 }
 export interface Asset { id: string; name: string; mime: string; data?: string; path?: string; sha1?: string; audioFile?: AudioFileAsset }
@@ -75,6 +81,7 @@ export interface Project {
   markers?: Marker[];
   sections?: Section[];
   audioClips?: AudioClip[];
+  chordTrack?: import('./chord-track').ChordTrackGroup[];
   instruments: Instrument[]; assets: Asset[];
   drumPresets?: DrumPreset[];
   audioWorkspace?: import('./audio-assist').AudioWorkspace;
@@ -90,7 +97,7 @@ export interface FlatNote extends Note {
 }
 export interface Diagnostic { severity: 'info' | 'warning' | 'error'; code: string; message: string; noteId?: string }
 export type ShortcutPreset = 'fl' | 'logic' | 'nbs';
-export interface Preferences { preset: ShortcutPreset; snap: number; noteLength: number; shortcuts: Record<string, string>; showMixer: boolean; showLibrary: boolean; showInspector: boolean; appearance: 'classic' | 'liquid-glass'; glassQuality?: 'auto' | 'solid' }
+export interface Preferences { preset: ShortcutPreset; snap: number; noteLength: number; shortcuts: Record<string, string>; showMixer: boolean; metronome?: boolean; showLibrary: boolean; showInspector: boolean; appearance: 'classic' | 'liquid-glass'; glassQuality?: 'auto' | 'solid' }
 export interface AudioProfile {
   id: string; name: string; versions: string; backend: string;
   status: 'unverified' | 'code-reviewed' | 'partially-measured' | 'game-measured';
@@ -115,11 +122,13 @@ export interface DesktopAPI {
   downloadAudioModel?: (request: { id: string; confirmed: true }) => Promise<import('./audio-assist').AudioModelStatus>;
   cancelAudioModel?: (id: string) => Promise<boolean>;
   resolveAudioAsset?: (file: AudioFileAsset) => Promise<string>;
+  exportAudioRegions?: (request: import('./audio-region-export').AudioRegionExportRequest) => Promise<string[] | null>;
   relinkAudioAsset?: (file: AudioFileAsset) => Promise<boolean>;
-  chooseAudioAssistInput?: () => Promise<{ name: string; handle: string; size: number } | null>;
+  chooseAudioAssistInput?: (purpose?: 'arrangement') => Promise<import('./audio-assist').AudioAssistFileSelection | null>;
+  openDroppedAudio?: (file: File) => Promise<import('./audio-assist').AudioAssistFileSelection | null>;
   startAudioAssist?: (request: import('./audio-assist').AudioAssistRequest) => Promise<import('./audio-assist').AudioAssistResult>;
   cancelAudioAssist?: (id: string) => Promise<boolean>;
-  audioAssistStatus?: () => Promise<import('./audio-assist').AudioAssistStatus>;
+  audioAssistStatus?: (mode?: 'split' | 'chords') => Promise<import('./audio-assist').AudioAssistStatus>;
   onAudioAssistProgress?: (callback: (progress: import('./audio-assist').AudioAssistProgress) => void) => () => void;
   recordDiagnostic?: (input: import('./diagnostics').DiagnosticInput, requestId?: string) => Promise<boolean>;
   exportDiagnostics?: () => Promise<import('./diagnostics').DiagnosticExportResult>;

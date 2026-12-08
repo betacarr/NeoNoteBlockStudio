@@ -31,6 +31,7 @@ const callbacks = transformSync([
   section('  function filterInstruments(', '\n  function selectMixerTrack('),
   section('  const changeRegion =', '\n  function moveNoteSelection('),
   section('  function adopt(', '\n  async function openBytes('),
+  section('  function finishAudioTask(', '\n  async function importArrangementAudio('),
   section('  function undo()', '\n  function changeExportOptions('),
 ].join('\n'), { loader: 'ts', target: 'es2022' }).code;
 const numberContextCode = section('  const numberContext = ', '\n  const liveNumberContext').slice('  const numberContext = '.length);
@@ -62,6 +63,9 @@ function fixture(project = projectFixture()) {
   const selectedRegionsRef = { current: state.selectedRegions }, instrumentFilterRef = { current: '' }, liveClipboardTarget: { current: unknown } = { current: undefined };
   const liveNumberContext = { current: '' }, numberDrafts = { current: new Set<string>() };
   const engine = { loadProjectSamples: vi.fn(async () => {}) }, stop = vi.fn(), finishHeld = { current: vi.fn() };
+  const audioTask = { current: undefined as string | undefined }, audioImportGeneration = { current: 0 };
+  const cancelAudioAssist = vi.fn(async () => true);
+  const setAudioImport = vi.fn();
   const hooks: { flush(): boolean; inspected?(): void; noMove?: boolean; inspectionError?: string } = { flush: () => true };
   const flushActiveNumberInput = vi.fn(() => hooks.flush());
   const inspectMove = vi.fn((...args: Parameters<typeof inspectTrackMove>) => { const result = hooks.inspectionError ? { ok: false as const, reason: hooks.inspectionError } : inspectTrackMove(...args); hooks.inspected?.(); return result; });
@@ -80,7 +84,9 @@ function fixture(project = projectFixture()) {
       inspectTrackMove: inspectMove, moveTrackInView: move, allocateTrackMidiChannel: allocate,
       engine, stop, finishHeld, playbackMode: 'realtime', flushActiveNumberInput, setProject: vi.fn(), setSelectedTrack: set('selectedTrack'), setSelectedRegion: set('selectedRegion'), setSelectedRegions: set('selectedRegions'),
       setSelectedNotes: set('selectedNotes'), setFocus: set('focus'), setInstrumentFilter: set('instrumentFilter'), setDirty: set('dirty'), setRevision: set('revision'), setMessage: set('message'), setHasNumberDraft: set('hasNumberDraft'), setEditorDocumentKey: set('editorDocumentKey'),
-      flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setPianoViewRequest: vi.fn(), library: undefined, setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(), window: {},
+      flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setPianoViewRequest: vi.fn(), library: undefined, setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(),
+      audioTask, audioImportGeneration, setAudioImport, setAudioDropOptions: vi.fn(), setAudioTarget: vi.fn(), setChordEditTarget: vi.fn(), setChordSelection: vi.fn(),
+      window: { desktop: { cancelAudioAssist } },
     };
     const api = appCallback(scope, `${callbacks}\nreturn {addTrack,moveCurrentTrack,trackControlState,selectRegionGroup,selectTrack,filterInstruments,selectionSnapshot,commit,setNumberPending,commitNoteNumber,undo,redo,adopt};`) as Api;
     const ui = { ...scope, ...api, bindings: {}, trackManagement: api.trackControlState(project, state.selectedTrack, state.instrumentFilter), element: (_type: unknown, props: unknown) => ({ props }) };
@@ -90,7 +96,7 @@ function fixture(project = projectFixture()) {
   const group = (ids = ['region-0', 'region-2', 'region-4'], primary = 'region-2') => render().selectRegionGroup(new Set(ids), primary);
   const redoMarker = () => { render().commit('future', p => { p.author = 'future'; }); render().undo(); };
   return { project, projectRef, savedSnapshot, numberEditOwner, history, future, state, selectedRegionsRef, instrumentFilterRef, liveClipboardTarget, numberDrafts,
-    engine, stop, finishHeld, hooks, flushActiveNumberInput, inspectMove, move, allocate, render, group, redoMarker };
+    engine, stop, finishHeld, hooks, flushActiveNumberInput, inspectMove, move, allocate, audioTask, audioImportGeneration, cancelAudioAssist, setAudioImport, render, group, redoMarker };
 }
 
 describe('Actual App visible-track ordering and complete historical selection', () => {
@@ -142,6 +148,21 @@ describe('Actual App track commands: drafts, live ownership, channel allocation 
     const filterOld = t.render(); t.render().filterInstruments('harp'); filterOld.moveCurrentTrack(-1); expect(t.projectRef.current).toBe(t.project);
     const adoptOld = t.render(), reopened = structuredClone(t.project); t.hooks.flush = () => { adoptOld.adopt(reopened); return true; }; adoptOld.addTrack();
     expect(t.projectRef.current).toBe(reopened); expect(reopened.tracks).toHaveLength(5); expect(t.history.current).toEqual([]); expect(t.liveClipboardTarget.current).toBeUndefined();
+  });
+
+  it('cancels a running audio task when adopting another copy of the same document', () => {
+    const t = fixture();
+    const next = structuredClone(t.project);
+    t.audioTask.current = 'tempo-check';
+    t.audioImportGeneration.current = 3;
+
+    t.render().adopt(next);
+
+    expect(t.projectRef.current).toBe(next);
+    expect(t.cancelAudioAssist).toHaveBeenCalledExactlyOnceWith('tempo-check');
+    expect(t.audioTask.current).toBeUndefined();
+    expect(t.audioImportGeneration.current).toBe(4);
+    expect(t.setAudioImport).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
   it('rechecks owner after inspection and preserves redo when the actual mutator rejects or no-ops', () => {

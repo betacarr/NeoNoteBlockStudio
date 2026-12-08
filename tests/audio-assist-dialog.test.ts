@@ -21,7 +21,7 @@ const render = (project = createProject('测试')) => renderToStaticMarkup(creat
 
 describe('audio assistant transaction UI', () => {
   it('keeps CPU as default and never requires an optional GPU package', () => {
-    const html=render();
+    const html=renderToStaticMarkup(createElement(AudioAssistDialog,{project:createProject(),mode:'split',onApply:()=>{},onClose:()=>{}}));
     expect(html).toContain('默认使用 CPU');expect(html).toContain('CPU 线程数');expect(html).toContain('CPU 内存模式');
     expect(html).toContain('不会自动下载 GPU 运行包');expect(html).toMatch(/aria-label="尝试 GPU 加速"[^>]*disabled=""/);
     expect(html).not.toMatch(/aria-label="尝试 GPU 加速"[^>]*checked=""/);
@@ -69,9 +69,9 @@ describe('audio assistant transaction UI', () => {
   });
   it('starts with an honest local analysis empty state, no automatic tempo mutation', () => {
     const html = render();
-    expect(html).toContain('选择一段本地音频开始');
-    expect(html).toContain('查看来源、大小和许可后手动下载');
-    expect(html).toMatch(/disabled=""[^>]*>应用到工程/);
+    expect(html).toContain('尚未选择音频');
+    expect(html).toContain('和弦与速度分析不需要分轨模型');
+    expect(html).toMatch(/disabled=""[^>]*>应用分析/);
     expect(html).not.toContain('自动转 MIDI');
   });
   it.each([1, 2, 6, 8])('renders every stem rather than assuming four or six (%i)', count => {
@@ -123,5 +123,11 @@ describe('explicit local model download disclosure', () => {
 // Region context must render a concrete target, rather than an unrelated import window.
 it('shows the selected audio region range and six stem choices',()=>{
  const p=createProject();const html=renderToStaticMarkup(createElement(AudioAssistDialog,{project:p,selectedSource:{assetId:'source',name:'Selected # & clip',offsetSeconds:2,durationSeconds:8,mode:'split'},onApply:()=>{},onClose:()=>{}}));
- expect(html).toContain('分析所选片段并分轨');expect(html).toContain('要添加的分轨');expect(html).toContain('8.00');expect(html).toContain('添加所选分轨到编曲区');
+ expect(html).toContain('大分轨拆分器');expect(html).toContain('要添加的分轨');expect(html).toContain('8.00');expect(html).toMatch(/>应用<\/button>/);
+});
+
+it('separates stem presets, kit pieces and submix settings from chord analysis',()=>{
+ const split=renderToStaticMarkup(createElement(AudioAssistDialog,{project:projectWithAudio(),mode:'split',onApply:()=>{},onClose:()=>{}}));
+ expect(split).toContain('分轨预置');expect(split).toContain('分离所有大分轨');expect(split).not.toContain('分析BPM');expect(split).not.toContain('和弦1名称');expect(split).not.toContain('启用六轨分离');expect(split).toContain('单个鼓件');expect(split).toContain('子混音');
+ const chords=render();expect(chords).not.toContain('要添加的分轨');expect(chords).not.toContain('分轨预置');expect(chords).not.toContain('模型资源…');expect(chords).not.toContain('尝试 GPU 加速');
 });

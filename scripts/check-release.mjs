@@ -54,7 +54,7 @@ for (const arch of new Set(architectures)) {
     }
   }
   for (const name of names) {
-    if (/^(?:src|tests|scripts|docs)\/|(?:^|\/)(?:\.local|\.research|\.git)(?:\/|$)|\.map$|\.(?:nbsx|nbs|mid|midi|flp|wav|ogg|mp3|pcm|jar)$/i.test(name) && !previewFiles.has(name)) issues.push({ file: name, rule: 'unexpected-release-file' });
+    if (/^(?:src|tests|scripts|docs)\/|(?:^|\/)(?:\.local|\.research|\.git|__pycache__)(?:\/|$)|\.(?:map|nbsx|nbs|mid|midi|flp|wav|ogg|mp3|pcm|jar|ckpt|pth|pt|pyc)$/i.test(name) && !previewFiles.has(name)) issues.push({ file: name, rule: 'unexpected-release-file' });
     const nativeName = path.join(...name.split('/'));
     if (statFile(archive, nativeName).files) continue;
     let bytes;
@@ -92,6 +92,13 @@ for (const arch of new Set(architectures)) {
   }
   for (const file of notices) if (!names.includes(file)) issues.push({ file, rule: 'missing-license' });
   for (const file of previewFiles.keys()) if (!names.includes(file)) issues.push({ file, rule: 'missing-preview-sample' });
+  for (const file of ['audio-assist-worker.py', 'audio_neural_tempo.py', 'audio_tempo.py', 'smart-tempo-model.json', 'audio_mega.py', 'mega_roformer/__init__.py']) {
+    if (!fs.existsSync(path.join(unpacked, 'dist-electron', file))) issues.push({ file, rule: 'audio-worker-must-be-outside-asar' });
+  }
+  for (const file of ['setup-audio-assist-macos.sh', 'setup-audio-assist.ps1', 'audio-assist-requirements.txt', 'setup-smart-tempo.py', 'smart-tempo-model.json']) {
+    const packaged = path.join(resources, 'audio-runtime-tools', file);
+    if (!fs.existsSync(packaged) || !fs.readFileSync(packaged).equals(fs.readFileSync(path.join('scripts', file)))) issues.push({ file, rule: 'missing-or-modified-audio-setup-tool' });
+  }
   if (names.includes('third_party/minecraft-samples/manifest.json') && extractFile(archive, path.join('third_party', 'minecraft-samples', 'manifest.json')).toString() !== fs.readFileSync('third_party/minecraft-samples/manifest.json', 'utf8')) issues.push({ file: 'third_party/minecraft-samples/manifest.json', rule: 'preview-manifest-mismatch' });
   if (names.some(name => name.startsWith('third_party/opennbs-samples/'))) issues.push({ rule: 'obsolete-preview-bank' });
   if (!fs.existsSync(path.join(unpacked, 'dist-electron/java/studio/nbsx/audio/NbsxVorbisDecoder.class'))) issues.push({ file: 'java adapter', rule: 'missing-java-adapter' });

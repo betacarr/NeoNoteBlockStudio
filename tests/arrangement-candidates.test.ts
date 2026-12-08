@@ -1,4 +1,6 @@
 import { canvasTokens } from '../src/ui/canvas-tokens';
+import { ARRANGEMENT_AUDIO_FORMAT_LABEL, audioTrackChildren, audioTrackParents } from '../src/core/audio-clips';
+import { regionChords } from '../src/core/chord-track';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
@@ -83,8 +85,9 @@ function arrangementFixture(project = arrangementProject(), initialProps: Partia
     const result = regionPreviewGeometry(...args); geometryCalls.push({ pattern: args[0] as Project['patterns'][number], index: args[3], result }); return result;
   };
   const decoration = () => null;
-  const dependencies = { canvasTokens, useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderArrangementElement: element, ArrangementNoteCache: ObservedCache,
-    playbackEndTick, filterTracks, inspectTrackDelete, trackDeleteScope, regionPreviewGeometry: measuredGeometry, regionDragPreview, arrangementTrackAt, ArrangementGroupGesture, captureEditorPointer, startHorizontalEdgeScroll, startVerticalEdgeScroll, ResizeObserver: ResizeObserverStub,
+  const dependencies = { canvasTokens, trackDeleteScope, useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderArrangementElement: element, ArrangementNoteCache: ObservedCache,
+    useChordGroupGesture: () => ({}),
+    playbackEndTick, filterTracks, inspectTrackDelete, ARRANGEMENT_AUDIO_FORMAT_LABEL, audioTrackChildren, audioTrackParents, regionChords, regionPreviewGeometry: measuredGeometry, regionDragPreview, arrangementTrackAt, ArrangementGroupGesture, captureEditorPointer, startHorizontalEdgeScroll, startVerticalEdgeScroll, ResizeObserver: ResizeObserverStub,
     window: view, LockSimple: decoration, Plus: decoration, InstrumentBlock: decoration, ReferenceHeader: decoration, ReferenceLane: decoration,
     requestAnimationFrame: view.requestAnimationFrame, cancelAnimationFrame: view.cancelAnimationFrame };
   const components = Function(...Object.keys(dependencies), `${componentCode}\nreturn {Arrangement,RegionClip,MiniNotes};`)(...Object.values(dependencies));
@@ -187,12 +190,14 @@ describe('Arrangement cycle range and drop routing callbacks', () => {
     expect(drop).toHaveBeenCalledExactlyOnceWith(files, 480, 'audio-target'); expect(audio).not.toHaveBeenCalled(); expect(event.stopPropagation).toHaveBeenCalledOnce();
   });
 
-  it('retains project import over track headers while requiring an audio timeline drop position', () => {
+  it('uses the playhead for file drops on track headers and retains the target track', () => {
     const drop = vi.fn(), message = vi.fn(), state = arrangementFixture(arrangementProject(), { onFilesDrop: drop, onGestureMessage: message, playhead: 960 });
     const node = state.elements().find(item => item.props.className === 'arrangement')!;
-    const midi = [{ name: 'song.mid' }], event = { clientX: -100, dataTransfer: { files: midi }, preventDefault: vi.fn(), stopPropagation: vi.fn() };
-    node.props.onDrop(event); expect(drop).toHaveBeenCalledExactlyOnceWith(midi, 960); expect(message).not.toHaveBeenCalled();
-    node.props.onDrop({ ...event, dataTransfer: { files: [{ name: 'recording.wav' }] } }); expect(drop).toHaveBeenCalledOnce(); expect(message).toHaveBeenCalledOnce();
+    const midi = [{ name: 'song.mid' }], event = { clientX: -100, target: { closest: () => null }, dataTransfer: { files: midi }, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+    node.props.onDrop(event); expect(drop).toHaveBeenCalledExactlyOnceWith(midi, 960, undefined);
+    const audio = [{ name: 'recording.wav' }];
+    node.props.onDrop({ ...event, target: { closest: () => ({ getAttribute: () => 'audio-target' }) }, dataTransfer: { files: audio } });
+    expect(drop).toHaveBeenLastCalledWith(audio, 960, 'audio-target'); expect(message).not.toHaveBeenCalled();
   });
 });
 

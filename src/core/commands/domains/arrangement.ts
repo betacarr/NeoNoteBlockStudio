@@ -2,8 +2,9 @@ import { cloneItem, defineCommand as command, lookup, writableTrack, writablePat
 import { bool, id, num, obj, one, str, validateArgs } from '../schema';
 import { timeInput, calculatedTick, durationTicks, toTick } from '../time-input';
 import { duplicateRegion, newTrack } from '../../project';
+import { audioTrackChildren } from '../../audio-clips';
 import type { Track } from '../../types';
-import { allocateTrackMidiChannel, deleteTrack, moveTrackInView, trackDeleteScope } from '../../track-management';
+import { allocateTrackMidiChannel, deleteTrack, inspectTrackMove, moveTrackInView, trackDeleteScope } from '../../track-management';
 import { deleteRegionGroup } from '../../region-batch';
 import { splitRegionGroup } from '../../region-split';
 import { moveRegion } from '../../region-transfer';
@@ -60,22 +61,21 @@ export const arrangementCommands = [
   }),
   command('track.reorder', '移动轨道', obj({ trackId: id, direction: one(-1, 1) }), (p, a) => {
     writableTrack(p, a.trackId);
-    const neighbor = p.tracks[p.tracks.findIndex((t) => t.id === a.trackId) + a.direction];
-    if (neighbor) writableTrack(p, neighbor.id);
+    const move = inspectTrackMove(p, a.trackId, a.direction);
+    requireEdit(move.ok, 'VALIDATION_FAILED', '轨道无法移到该位置');
+    writableTrack(p, move.targetId);
+    for (const id of [a.trackId, move.targetId]) for (const child of audioTrackChildren(p.tracks, id)) writableTrack(p, child.id);
     requireEdit(moveTrackInView(p, a.trackId, a.direction), 'VALIDATION_FAILED', '轨道无法移到该位置');
     return { affected: [a.trackId] };
   }),
   command('track.duplicate', '独立复制轨道', obj({ trackId: id }), (p, a, c) => {
-    const t = writableTrack(p, a.trackId),
-      group = [t, ...p.tracks.filter((v) => v.parentTrackId === t.id)];
-    const tracks = new Map<string, string>(),
-      clips = new Map<string, string>(),
+    const t = writableTrack(p, a.trackId), group = [t, ...audioTrackChildren(p.tracks, t.id)];
+    const tracks = new Map(group.map(track => [track.id, c.fresh()])), clips = new Map<string, string>(),
       created: string[] = [];
     for (const src of group) {
       writableTrack(p, src.id);
-      const copy = { ...cloneItem(src), id: c.fresh(), name: src.name + ' 副本', midiChannel: allocateTrackMidiChannel(p) };
+      const copy = { ...cloneItem(src), id: tracks.get(src.id)!, name: src.name + ' 副本', midiChannel: allocateTrackMidiChannel(p) };
       if (src.parentTrackId) copy.parentTrackId = tracks.get(src.parentTrackId) ?? src.parentTrackId;
-      tracks.set(src.id, copy.id);
       p.tracks.push(copy);
       created.push(copy.id);
     }

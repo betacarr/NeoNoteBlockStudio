@@ -35,6 +35,6 @@ export function appCallback(scope: object, code: string) {
       return typeof v === 'function' ? v.bind(s) : v;
     },
   });
-  const bindings = { ...scope, session: boundary, applyMixerTrack, registry };
+  const bindings = { resetAudioTools: () => {}, selectedGlobalChord: undefined, ...scope, session: boundary, applyMixerTrack, registry };
   return Function(...Object.keys(bindings), code)(...Object.values(bindings));
 }

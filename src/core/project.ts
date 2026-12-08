@@ -1,4 +1,5 @@
 import { audioClipEnd, validateAudioClips } from './audio-clips';
+import { validateChordTrack, validateMidiRegionChords } from './chord-track';
 import { INSTRUMENTS, TRACK_COLORS } from './instruments';
 import type { Diagnostic, FlatNote, Note, Pattern, Project, Region, Track } from './types';
 import { broadcastForProject, withinBroadcastRange } from '../audio/delivery';
@@ -107,7 +108,8 @@ export function duplicateRegion(project: Project, regionId: string, freshId = ui
   const clone = { ...pattern, id: freshId(), name: `${pattern.name} 副本`, notes: pattern.notes.map(n => ({ ...n, id: freshId(), ...(n.midiSource ? { midiSource: { ...n.midiSource } } : {}) })),
     ...(pattern.midiEvents ? { midiEvents: pattern.midiEvents.map(event => ({ ...event, id: freshId(), event: cloneMidiEvent(event.event) })) } : {}) };
   project.patterns.push(clone);
-  const copy = { ...region, id: freshId(), patternId: clone.id, start: region.start + region.length };
+  const copy = { ...region, id: freshId(), patternId: clone.id, start: region.start + region.length,
+    ...(region.chords ? { chords: region.chords.map(chord => ({ ...chord })) } : {}) };
   project.regions.push(copy); return copy;
 }
 export function validateProject(value: unknown): Project {
@@ -148,7 +150,7 @@ function validateProjectSchema(value: unknown, allowFractionalTicks: boolean): P
   for (const {monitor} of p.tracks) if (monitor !== undefined && (!monitor || !backend(monitor.backend) || monitor.program!==undefined && (!Number.isInteger(monitor.program)||!finite(monitor.program,0,127)) || monitor.bank!==undefined && (!Number.isInteger(monitor.bank)||!finite(monitor.bank,0,16383)) || monitor.soundfontId!==undefined && typeof monitor.soundfontId!=='string')) throw new Error('轨道监听设置无效。');
   const instrumentIds = new Set<string>(), trackIds = new Set<string>(), patternIds = new Set<string>();
   for (const ins of p.instruments) { addId(ins.id); instrumentIds.add(ins.id); if (!finite(ins.rootMidi, 0, 127)) throw new Error('乐器基准音高无效。'); }
-  for (const track of p.tracks) { addId(track.id); trackIds.add(track.id); if (track.kind!==undefined&&!['notes','audio'].includes(track.kind) || track.audioGroup!==undefined&&(track.kind!=='audio'||typeof track.audioGroup.sourceClipId!=='string'||typeof track.audioGroup.collapsed!=='boolean'||!!track.parentTrackId) || !instrumentIds.has(track.instrumentId) || !finite(track.volume, 0, 4) || !finite(track.pan, -1, 1) || (track.midiChannel !== undefined && (!Number.isInteger(track.midiChannel) || !finite(track.midiChannel, 0, 15))) || (track.sourceMidiTrack !== undefined && (!Number.isInteger(track.sourceMidiTrack) || !finite(track.sourceMidiTrack, 0, 65535)))) throw new Error('轨道参数无效。'); if (track.delay !== undefined && !validateDelayEffect(track.delay)) throw new Error('轨道 Delay 参数无效。'); }
+  for (const track of p.tracks) { addId(track.id); trackIds.add(track.id); if (track.kind!==undefined&&!['notes','audio'].includes(track.kind) || track.audioGroup!==undefined&&(track.kind!=='audio'||typeof track.audioGroup.sourceClipId!=='string'||typeof track.audioGroup.collapsed!=='boolean') || !instrumentIds.has(track.instrumentId) || !finite(track.volume, 0, 4) || !finite(track.pan, -1, 1) || (track.midiChannel !== undefined && (!Number.isInteger(track.midiChannel) || !finite(track.midiChannel, 0, 15))) || (track.sourceMidiTrack !== undefined && (!Number.isInteger(track.sourceMidiTrack) || !finite(track.sourceMidiTrack, 0, 65535)))) throw new Error('轨道参数无效。'); if (track.delay !== undefined && !validateDelayEffect(track.delay)) throw new Error('轨道 Delay 参数无效。'); }
   let totalMidiEvents = 0;
   const validateMidiEvents = (events: import('./types').StoredMidiEvent[]) => {
     if (!Array.isArray(events) || (totalMidiEvents += events.length) > 2000000) throw new Error('MIDI 消息数量过多。');
@@ -174,10 +176,12 @@ function validateProjectSchema(value: unknown, allowFractionalTicks: boolean): P
     addId(region.id);
     if (region.name!==undefined && typeof region.name!=='string' || region.color!==undefined && typeof region.color!=='string') throw new Error('片段名称无效。');
     if (!trackIds.has(region.trackId) || !patternIds.has(region.patternId) || !tick(region.start) || !tick(region.length, 1) || !tick(region.offset) || region.midiEndExclusive !== undefined && typeof region.midiEndExclusive !== 'boolean') throw new Error('片段引用或范围无效。');
+    validateMidiRegionChords(region, allowFractionalTicks);
   }
   if (!p.audio || !finite(p.audio.masterGain, 0, 2) || ![22050, 44100, 48000, 96000].includes(p.audio.sampleRate) || !['vanilla', 'studio'].includes(p.audio.mode)) throw new Error('声音设置无效。');
   if (typeof p.name !== 'string' || typeof p.id !== 'string') throw new Error('工程名称或标识无效。');
   validateAudioClips(p,ids);
+  validateChordTrack(p.chordTrack, allowFractionalTicks);
   for (const clip of p.audioClips ?? []) if (!tick(clip.start)) throw new Error('音频片段位置无效。');
   if (p.reference !== undefined && (!p.reference || !tick(p.reference.startTick))) throw new Error('参考音频位置无效。');
   for(const clip of p.audioClips??[])if(clip.analysis)validateAudioWorkspace(clip.analysis,p.assets);

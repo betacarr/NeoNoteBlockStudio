@@ -16,6 +16,7 @@ export function noteOnlyAppHarnessBoundaries() {
     clipPlacement: { current: null }, reportPianoEdit: () => {}, pianoPasteBounds,
     showHub: false, hubVisible: { current: false }, setShowHub: () => {}, setHasWorkspace: () => {}, setHubError: () => {}, rememberProject: () => {},
     commitProjectEdit, stepEditHistory, trackDeleteScope, projectUsesExternalAudio, renderNoteEvents,
+    selectedGlobalChord: undefined,
     selectedAudioClipsRef, selectedAudioClips: selectedAudioClipsRef.current,
     primaryAudioClip: '', audioSelectionIssue: '', audioCopyIssue: '',
     audioClipboard: { current: undefined },

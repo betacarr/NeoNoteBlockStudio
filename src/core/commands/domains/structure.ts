@@ -1,4 +1,5 @@
 import type { Project, Section } from '../../types';
+import { audioClipWithRange } from '../../audio-region-edit';
 import { requireEdit } from '../../session/origin';
 import { createTempoMap } from '../../time';
 import { splitRegionGroup } from '../../region-split';
@@ -85,13 +86,11 @@ function arrange(p: Project, s: Section, dest: number | undefined, copy: boolean
         right = Math.min(finish, timing.seconds(end));
       if (right <= left || (right - left <= epsilon && (copy || dest !== undefined))) return [clip];
       writableTrack(p, clip.trackId);
-      const part = (from: number, to: number, tick: number, id: string) => ({
-        ...cloneItem(clip),
-        id,
+      const part = (from: number, to: number, tick: number, id: string) => audioClipWithRange({ ...cloneItem(clip), id }, {
         start: tick,
         offsetSeconds: clip.offsetSeconds + (from - begin),
         durationSeconds: to - from,
-      });
+      }, true);
       const tick = clip.start < start ? start : clip.start;
       if (copy) {
         const clone = part(left, right, placedAt(tick), c.fresh());

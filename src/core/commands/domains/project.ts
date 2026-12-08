@@ -1,4 +1,5 @@
 import { createDefaultDelay } from '../../delay';
+import { audioClipWithRange } from '../../audio-region-edit';
 import { requireEdit } from '../../session/origin';
 import { defineCommand as command, lookup, writableTrack } from '../command';
 import { bool, id, num, obj, one, str } from '../schema';
@@ -130,9 +131,8 @@ export const projectCommands = [
     (p, a) => {
       const clip = lookup(p.audioClips, a.clipId);
       writableTrack(p, clip.trackId);
-      clip.offsetSeconds = a.offsetSeconds;
-      clip.durationSeconds = a.durationSeconds;
-      if (a.start !== undefined) clip.start = toTick(p, a.start);
+      const range = { start: a.start === undefined ? clip.start : toTick(p, a.start), offsetSeconds: a.offsetSeconds, durationSeconds: a.durationSeconds };
+      Object.assign(clip, audioClipWithRange(clip, range, true));
       return { affected: [clip.id] };
     },
   ),

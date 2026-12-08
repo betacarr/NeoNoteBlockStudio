@@ -10,12 +10,13 @@ vi.mock('node:child_process',()=>({spawn:mocks.spawn}));
 import { registerAudioAssist } from '../electron/audio-assist';
 
 function wav(){const bytes=Buffer.alloc(44+4410*8);bytes.write('RIFF');bytes.writeUInt32LE(bytes.length-8,4);bytes.write('WAVE',8);bytes.write('fmt ',12);bytes.writeUInt32LE(16,16);bytes.writeUInt16LE(3,20);bytes.writeUInt16LE(2,22);bytes.writeUInt32LE(44100,24);bytes.writeUInt32LE(352800,28);bytes.writeUInt16LE(8,32);bytes.writeUInt16LE(32,34);bytes.write('data',36);bytes.writeUInt32LE(bytes.length-44,40);return bytes;}
-async function setup(cuda:boolean,behavior:'success'|'gpu-failure'|'hold'='success'){
+async function setup(cuda:boolean,behavior:'success'|'gpu-failure'|'hold'='success',mps=false){
  const root=await mkdtemp(path.join(tmpdir(),'neonbs-compute-routing-'));
  for(const name of ['audio-runtime','audio-runtime-fast',...(cuda?['audio-runtime-cuda']:[])]){
   const directory=path.join(root,'.local',name,process.platform==='win32'?'Scripts':'bin');await mkdir(directory,{recursive:true});await writeFile(path.join(directory,process.platform==='win32'?'python.exe':'python'),'controlled worker fixture');
  }
  await writeFile(path.join(root,'.local/audio-runtime-fast/neonbs-mega-ready.json'),'{}');
+ if(mps)await writeFile(path.join(root,'.local/audio-runtime/neonbs-mps-ready.json'),'{}');
  if(cuda)await writeFile(path.join(root,'.local/audio-runtime-cuda/neonbs-cuda-ready.json'),'{}');
  await mkdir(path.join(root,'dist-electron'));await writeFile(path.join(root,'dist-electron/audio_mega.py'),'fixture');await writeFile(path.join(root,'dist-electron/audio-assist-worker.py'),'fixture');
  const handlers=new Map<string,Function>();const sender=Object.assign(new EventEmitter(),{id:1,isDestroyed:()=>false,send:vi.fn()});const event={sender} as unknown as IpcMainInvokeEvent;
@@ -23,7 +24,7 @@ async function setup(cuda:boolean,behavior:'success'|'gpu-failure'|'hold'='succe
   const child=Object.assign(new EventEmitter(),{stdout:new EventEmitter(),stderr:new EventEmitter(),kill:vi.fn(()=>{queueMicrotask(()=>child.emit('close',null));return true;})});
   if(behavior!=='hold')queueMicrotask(()=>void(async()=>{
    const output=args[args.indexOf('--output')+1],device=args.includes('--device')?args[args.indexOf('--device')+1]:'cpu';
-   if(device==='cuda'&&behavior==='gpu-failure'){
+   if(device!=='cpu'&&behavior==='gpu-failure'){
     await writeFile(path.join(output,'failed-gpu.tmp'),'owned failed attempt');child.stdout.emit('data',Buffer.from(JSON.stringify({phase:'gpu-fallback',progress:.05,message:'controlled GPU memory failure'})+'\n'));child.emit('close',76);return;
    }
    const bytes=wav();await writeFile(path.join(output,'original.wav'),bytes);
@@ -53,5 +54,40 @@ describe('CPU-first compute routing with controlled worker fixtures',()=>{
  });
  it('rejects renderer-supplied executable values or unbounded CPU settings',async()=>{
   const api=await setup(true);try{for(const bad of [{acceleration:'C:/evil.exe'},{cpuThreads:-1},{cpuThreads:200},{cpuThreads:1.5},{memoryProfile:'unbounded'}])await expect(api.start(bad)).rejects.toThrow('计算设置');expect(mocks.spawn).not.toHaveBeenCalled();}finally{await api.cleanup();}
+ });
+});
+
+ describe('Apple MPS optional compute',()=>{
+ it.skipIf(process.platform!=='darwin')('uses the Mac base runtime, isolates the MPS cache and falls back on failure',async()=>{
+  const api=await setup(false,'gpu-failure',true);try{expect((await api.status()).optionalMpsAvailable).toBe(true);const result=await api.start({acceleration:'mps'});expect(mocks.spawn).toHaveBeenCalledTimes(2);expect(mocks.spawn.mock.calls[0][1]).toContain('mps');expect(mocks.spawn.mock.calls[0][0]).toContain('audio-runtime/bin/python');expect(mocks.spawn.mock.calls[1][1]).toContain('cpu');expect(result.workspace.model.device).toBe('cpu');expect(result.workspace.model.fallbackNote).toContain('已转回 CPU');}finally{await api.cleanup();}
+ });
+ it.skipIf(process.platform!=='darwin')('returns verified MPS identity and reuses only its own cache',async()=>{
+  const api=await setup(false,'success',true);try{const result=await api.start({acceleration:'mps'});expect(result.workspace.model.device).toBe('mps');await api.start({acceleration:'mps'});expect(mocks.spawn).toHaveBeenCalledTimes(1);await api.start();expect(mocks.spawn).toHaveBeenCalledTimes(2);}finally{await api.cleanup();}
+ });
+ it('falls back when MPS runtime is not prepared',async()=>{
+ const api=await setup(false);try{const result=await api.start({acceleration:'mps'});expect(result.workspace.model.device).toBe('cpu');expect(result.workspace.model.fallbackNote).toContain('未安装');}finally{await api.cleanup();}
+ });
+ });
+
+describe('independent audio task modes',()=>{
+ it('routes explicit tasks independently and isolates their caches from legacy combined jobs',async()=>{
+  const api=await setup(false);try{
+   await api.start({mode:'split'});
+   expect(mocks.spawn.mock.calls[0][1]).toContain('--mega-model');
+   expect(mocks.spawn.mock.calls[0][1]).toContain('split');
+   await api.start({mode:'split'});expect(mocks.spawn).toHaveBeenCalledTimes(1);
+   await api.start({mode:'chords',separation:false});
+   expect(mocks.spawn.mock.calls[1][1]).not.toContain('--mega-model');
+   expect(mocks.spawn.mock.calls[1][1]).not.toContain('--research-model');
+   expect(mocks.spawn.mock.calls[1][1]).toContain('chords');
+   await api.start();expect(mocks.spawn).toHaveBeenCalledTimes(3);
+   await api.start({mode:'chords',separation:false});expect(mocks.spawn).toHaveBeenCalledTimes(3);
+  }finally{await api.cleanup();}
+ });
+ it('rejects unsupported and contradictory modes before starting a worker',async()=>{
+  const api=await setup(false);try{
+   for(const bad of [{mode:'other'},{mode:'chords'},{mode:'split',separation:false},{mode:'split',decodeOnly:true}]) await expect(api.start(bad)).rejects.toThrow('模式');
+   expect(mocks.spawn).not.toHaveBeenCalled();
+  }finally{await api.cleanup();}
  });
 });

@@ -83,3 +83,10 @@ Failed to fetch https://github.com/ZFTurbo/Music-Source-Separation-Training/rele
 ## 后续 v4：CPU 优化与独立参考
 
 同一 MIT 权重缓存继续复用，没有下载新模型；在新隔离 venv 安装官方 PyTorch 2.8 CPU 包和 fsspec，保留基础运行环境与系统设置。真实音乐 UI 耗时减半、峰值约 5.32 GB。新增录音素材均逐库核对 CC0，仅选定少量文件，已知六来源的数值检查与自然音乐流程分别报告，详见 [最新验收](audio-model-performance.md)。当前六来源受控测试的直接参考分轨已经具备；主观听感、自然多轨参考及 CUDA 实测仍未完成。
+
+## 2026-11-08 SCNet-large 整鼓候选
+
+SCNet 原作者确认官方发布的 SCNet 与 SCNet-large 预训练权重采用 MIT，可在保留署名的条件下重新分发。这项确认适用于作者发布的权重。ZFTurbo 的 SCNet XL IHF 是另一份 checkpoint，其发布授权未确认，本轮只作本机对照。[权重授权说明](https://github.com/starrytong/SCNet/issues/35)
+
+- 官方源码固定在 `6236f8c559778dc271e1aea9baa3993ae655e905`。官方 README 链接的 `SCNet-large.th` 实测为 168,848,417 字节，下载后 SHA256 为 `719e5abb8ed920305dad546ac3cd6fb0b1e9c3092d14ce21827bfc0423af3070`。官方配置为 1,080 字节，SHA256 为 `629a4901184bf1d3a75b0b13904f35974785aa042cad3c010fd576248cdce3f0`。这些是本机测得的摘要。下载端点实测支持 HTTP 206 和 Content-Range。[官方源码与下载入口](https://github.com/starrytong/SCNet/tree/6236f8c559778dc271e1aea9baa3993ae655e905)
+- 本机测试仅以 `weights_only` 加载官方 checkpoint，严格匹配模型。四个同源测试的整鼓 SI-SDR 都高于当前 Mega。仅替换整鼓、重算残余后，保持人声、贝斯、吉他和钢琴估计，并能重组原混音。当前评估产物位于 `.local/logic-parity-benchmark/kit-research/scnet-official/` 和同级的 `scnet-hybrid-comparison.json`。

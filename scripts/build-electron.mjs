@@ -12,6 +12,9 @@ await build({
 });
 const javaOutput = 'dist-electron/java';
 await copyFile('scripts/audio-assist-worker.py', 'dist-electron/audio-assist-worker.py');
+await copyFile('scripts/audio_tempo.py', 'dist-electron/audio_tempo.py');
+await copyFile('scripts/audio_neural_tempo.py', 'dist-electron/audio_neural_tempo.py');
+await copyFile('scripts/smart-tempo-model.json', 'dist-electron/smart-tempo-model.json');
 await copyFile('scripts/audio_mega.py', 'dist-electron/audio_mega.py');
 await mkdir('dist-electron/mega_roformer', { recursive: true });
 for (const filename of ['__init__.py','bs_roformer.py','attend.py','LICENSE','NOTICE.md']) await copyFile(path.join('third_party/mega_roformer',filename), path.join('dist-electron/mega_roformer',filename));

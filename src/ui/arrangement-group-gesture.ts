@@ -21,6 +21,7 @@ export interface ArrangementGroupPreview {
   regions?: ReadonlyMap<string, ArrangementGroupRegionPreview>;
   target?: string; blocked?: boolean; message?: string; end?: number;
   copying?: boolean;
+  chordDrop?: boolean;
 }
 interface Pointer {
   clientX: number; clientY: number; pointerId: number; currentTarget: HTMLElement;
@@ -33,6 +34,8 @@ interface Options {
   select: (ids: Set<string>, primary?: string) => void;
   commit: (changes: RegionMove[]) => void;
   copy?: (changes: RegionMove[]) => void;
+  acceptsChordDrop?: (x: number, y: number) => boolean;
+  dropChords?: (anchor: Region, selected: ReadonlySet<string>) => void;
   message: (message: string) => void;
 }
 interface Active {
@@ -91,6 +94,9 @@ export class ArrangementGroupGesture {
         if (x <= right && x + Math.max(12, region.length * context.scale) >= left && y <= bottom && y + 44 >= top) selected.add(region.id);
       }
       return { owner: active, kind: 'select', selected, box: { left, top, width: right - left, height: bottom - top } };
+    }
+    if (!active.copying && this.options.acceptsChordDrop?.(active.clientX, active.clientY)) {
+      return { owner: active, kind: 'move', selected: active.selected, chordDrop: true, message: '将所选片段的和弦写入和弦轨' };
     }
     const plan = this.plan(active), regions = new Map<string, ArrangementGroupRegionPreview>();
     const byId = new Map(context.project.regions.map(region => [region.id, region])), tracks = new Map(context.tracks.map((track, index) => [track.id, { track, index }]));
@@ -152,7 +158,9 @@ export class ArrangementGroupGesture {
     const active = this.active; if (!active || active.pointer !== event.pointerId) return;
     active.clientX = event.clientX; active.clientY = event.clientY;
     if (!this.valid(active)) { this.cancel(); return; }
-    const preview = active.kind === 'select' ? this.preview(active) : undefined, plan = active.kind === 'move' ? this.plan(active) : undefined;
+    const preview = active.kind === 'select' ? this.preview(active) : undefined;
+    const chordDrop = active.kind === 'move' && !active.copying && this.options.acceptsChordDrop?.(event.clientX, event.clientY);
+    const plan = active.kind === 'move' && !chordDrop ? this.plan(active) : undefined;
     const clicked = active.kind === 'move' && !active.moved && Math.abs(event.clientX - active.x) < 2 && Math.abs(event.clientY - active.y) < 2
       && active.context.scroll!.scrollLeft === active.scrollX && active.context.scroll!.scrollTop === active.scrollY;
     this.finish(active, true); if (this.active || active.epoch !== this.epoch || !this.valid(active)) return;
@@ -160,6 +168,7 @@ export class ArrangementGroupGesture {
       const ids = new Set(preview.selected), primary = active.context.primary && ids.has(active.context.primary) ? active.context.primary : active.context.project.regions.find(region => ids.has(region.id))?.id;
       this.options.select(ids, primary);
     } else if (clicked) this.options.select(new Set([active.anchor!.id]), active.anchor!.id);
+    else if (chordDrop) this.options.dropChords?.(active.anchor!, active.selected);
     else if (plan?.ok) { if (plan.deltaTick !== 0 || plan.trackDelta !== 0) { if (active.copying) this.options.copy?.(plan.changes); else this.options.commit(plan.changes); } }
     else if (plan) this.options.message(plan.reason);
   }

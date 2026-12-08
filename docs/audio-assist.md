@@ -1,6 +1,6 @@
 # 本地音频辅助扒谱（开发版）
 
-打开桌面「NeoNBS 最新开发版」，点击工具栏「音频辅助扒谱」或文件菜单中的同名入口。
+在桌面版中打开「文件 → 和弦与速度分析」，选择一段参考音频。
 导入本地音频后，结果先留在预览窗口。可以试听、定位、循环、静音／独奏、调节音量，导出单轨或当前混音的完整时间轴 WAV。
 这是一套独立的辅助音频工作区；主编曲的 MIDI、NBS 和音符播放继续处理音符。它不会自动转音符或生成 MIDI。
 
@@ -19,16 +19,41 @@ BPM 支持人工输入、半速／倍速、首拍对齐与单独拍点校正。�
 
 ## 后台与运行环境
 
-本轮是 Windows 本地开发功能。运行环境位于项目 `.local/audio-runtime`，不修改全局 Python，不上传音频。
-`scripts/setup-audio-assist.ps1` 从官方 PyPI 和 PyTorch CPU 仓库安装已列出的依赖，不下载模型或接受模型协议。
+开发环境使用项目的 `.local/audio-runtime`。安装包则从应用用户数据目录下的 `audio-runtime` 加载可选组件，基础编曲、MIDI／NBS 和内置音色试听无需它。组件不修改全局 Python，处理时不上传音频。
+
+安装包的 `audio-runtime-tools` 目录中有安装脚本。先安装对应架构的 Python 3.11。先启动一次应用，通过「帮助 → 打开日志文件夹」找到 `logs`，其父目录才是本次启动的实际用户资料目录。关闭应用后，按下面命令安装并重开。示例路径只适用于没有旧资料目录的新安装；若沿用 `EX NoteBlock Studio` 或自定义资料目录，必须替换为刚核实的路径：
+
+```sh
+# macOS，假设 NeoNBS 已复制到「应用程序」
+bash "/Applications/NeoNBS.app/Contents/Resources/audio-runtime-tools/setup-audio-assist-macos.sh" \
+  "$HOME/Library/Application Support/NeoNBS/audio-runtime"
+```
+
+```powershell
+# Windows，在 NeoNBS 安装目录（或便携版实际展开目录）运行
+$python = & py -3.11 -c 'import sys; assert sys.maxsize > 2**32; print(sys.executable)'
+if ($LASTEXITCODE -ne 0) { throw 'x64 Python 3.11 is required' }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\resources\audio-runtime-tools\setup-audio-assist.ps1 -Python "$python" -RuntimeDir "$env:APPDATA\NeoNBS\audio-runtime"
+if ($LASTEXITCODE -ne 0) { throw 'Audio runtime setup failed' }
+```
+
+如果应用沿用旧的 `EX NoteBlock Studio` 数据目录，将命令里的数据目录改为旧名称。可从应用的「帮助 → 打开日志文件夹」定位实际数据目录，`audio-runtime` 与 `logs` 同级。macOS 脚本可用 `NEONBS_PYTHON` 指定 Python；Windows 脚本接受 `-Python`。大分轨的模型仍在应用里按需单独下载。
+
+`scripts/setup-audio-assist.ps1` 从官方 PyPI 和 PyTorch CPU 仓库安装已列出的依赖，并配置 MIT 许可的 Beat This! 测拍模型。不下载分轨模型。
 Python 后台与界面分开执行，提供进度、取消、失败后重试及本地结果缓存；只有完整且通过校验的结果进入缓存。
-WAV、FLAC、OGG 等由 libsndfile 解码；需要时用本机既有 FFmpeg 解码 AAC/M4A，未安装解码器会明确报错。
+WAV、FLAC、OGG 等由 libsndfile 解码；需要时用本机既有 FFmpeg 解码 AAC/M4A。macOS 可使用默认 Homebrew 安装位置，Windows 可将 `ffmpeg.exe` 所在目录加入 PATH 后重开应用。未找到解码器时可先转换为 WAV、FLAC 或 OGG。
 桌面导入使用文件句柄和流式快照，不将整首源文件传入 IPC；返回结果也只有资源描述，不含 Base64 或整轨 PCM。
 后台支持时长不超过两小时的输入，检查磁盘余量，分块重采样、分析并写入完整时间轴；不会截短歌曲来满足工程限制。允许导入的时长不是已实测的完整长曲性能。
 桌面文件选择上限为 16 GiB，旧的字节接口仍有 64 MiB 上限。NBSX 原有 ZIP 安全上限只约束清单及内嵌资源，不约束工程旁音频。
 音频以对齐的 44.1 kHz 立体声浮点 WAV 保存和导出，不对各轨分别归一化或静默裁剪。
 当前试听仍整轨解码到 Web Audio，按实际分轨数计算 2 GiB 缓冲预算；超限会明确报错并保留完整原文件，不等于后台或存储截断。导出也有独立的内存预算检查。
 浏览器版不能单独保存含工程旁资源的工程，请使用桌面版。
+
+## 当前分轨选择
+
+大分轨与和弦分析使用独立入口。支持声部勾选、单个鼓件和子混音；鼓件包括底鼓、小军鼓、踏钹、嗵嗵鼓及鼓其他（含铙钹残余）。独立铙钹提取暂不可用，不能把鼓其他残余写成独立铙钹。模型首次使用在应用内确认下载，默认 CPU。
+
+下面的 v2～v5、`.local` 和 `setup-audio-assist-fast.ps1` 描述的是历史源码试验，不是安装版用户的组件安装步骤；日常安装使用上方随包脚本与实际用户资料目录。
 
 ## 六轨模型状态与许可
 
@@ -63,7 +88,7 @@ Mega 使用固定提交的 MIT BS-RoFormer 实现和 `torch.load(weights_only=Tr
 
 ## v4 CPU 试用（历史）
 
-已在独立 `.local/audio-runtime-fast` 接入官方 PyTorch 2.8 原生 CPU 注意力；有基础环境后可执行 `scripts/setup-audio-assist-fast.ps1` 并重启。仅 Mega 分离选择此环境，基础分析／研究模型继续使用原环境，没有改系统 Python 或驱动。真实音乐桌面分析由 197.84 秒降至 101.52 秒，峰值工作集从 16.42 GB 降至 5.32 GB，完整导出、工程重开及取消仍通过。
+已在独立 `.local/audio-runtime-fast` 接入官方 PyTorch 2.8 原生 CPU 注意力；历史源码环境中曾执行 `scripts/setup-audio-assist-fast.ps1` 并重启（不适用于安装版用户指引）。仅 Mega 分离选择此环境，基础分析／研究模型继续使用原环境，没有改系统 Python 或驱动。真实音乐桌面分析由 197.84 秒降至 101.52 秒，峰值工作集从 16.42 GB 降至 5.32 GB，完整导出、工程重开及取消仍通过。
 
 另以 CC0 人声、鼓、贝斯、吉他、钢琴和 Saxello 录音构成八秒受控混合，六个输出与独立参考的 SI-SDR 为 17.33、17.47、20.77、17.42、15.41、14.44 dB；残余也与已知其他参考直接比较。它验证该受控输入的六声部用途，不冒充自然多轨音乐或人耳验收。最新入口、源文件许可、试听、性能比较见 [v4 实测](audio-model-performance.md)。
 
@@ -73,4 +98,14 @@ CPU 保持默认，新增线程／低内存选项、可取消的加载／推理�
 
 ## 编曲区音频流程
 
-现在可以将受支持的本地音频拖入编曲区，创建音频轨道／片段，并从片段右键“处理 → 分轨分析…”将结果作为原轨下方分轨组加入主时间轴。区域静音、撤销重做、分轨组控制、资源保存及和弦／速度复用见 [音频片段操作说明](arrangement-audio.md)。独立辅助窗口继续兼容。
+现在可以将受支持的本地音频拖入编曲区，创建音频轨道／片段，并从片段右键“处理 → 大分轨拆分器”将结果作为原轨下方分轨组加入主时间轴。分轨和片段和弦有独立入口。操作见 [音频片段操作说明](arrangement-audio.md)。
+
+## macOS 开发环境（2026-11-08）
+
+在已安装 Python 3.11 的 Mac 上执行 `bash scripts/setup-audio-assist-macos.sh`。它只创建项目 `.local/audio-runtime`，从官方 PyPI 安装对应架构的固定版本 PyTorch 和 torchaudio（Apple Silicon 2.8.0，Intel 2.2.2）与分析依赖，并配置 Beat This! 测拍模型；不改系统 Python，不下载分轨模型。Apple Silicon 的原生 PyTorch 包自带 MPS，不需要 CUDA。
+
+CPU 仍是默认。运行环境确认 Apple GPU 可用后，计算设置显示「尝试 Apple MPS 加速（实验，可选）」。MPS 任务使用独立缓存身份；失败时销毁该次工作进程，并明确报告后改走 CPU，不会把 CPU 结果标成 MPS。取消不触发回退。MPS 为共享内存分配设置保守上限，不能据此保证所有长曲或其他同时运行的程序都有足够内存。
+
+模型继续使用现有官方下载器和固定 SHA256，保存于用户配置的 `audio-models`，不用从 Windows 搬 Python/模型凭据。Mega 的「五类预测＋残余」语义限制不变，MPS 功能验收不代表自然音乐分轨质量或与 CPU 全部数值一致性已获保证。
+
+本机验证：1 秒迁移回归音频按完整官方 20 秒窗口计算，CPU 与 MPS 均完成六个对齐输出，最大逐采样差约 1.0e-6；CPU 模型流程约 17.83 秒，MPS 约 17.68 秒，不能据此承诺明显加速。这里只验证短回归素材与算子兼容，不是自然音乐分轨质量验收。MPS 的神经网络层在 Apple GPU，复数频谱重建在 CPU，修复了原上游 DC 抑制触发 MPSGraph 进程中止的问题。CPU 继续默认，MPS 仅手动实验选项。

@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import sys
 import uuid
 
 ALGORITHM = 'neonbs-audio-assist-2'
@@ -84,6 +85,25 @@ def analyze(filename):
     return bpm, beats[0] if beats else 0.0, beats, chords
 
 
+def mix_stems(output, filenames):
+    from contextlib import ExitStack
+    import numpy as np
+    import soundfile as sf
+
+    with ExitStack() as stack:
+        sources = [stack.enter_context(sf.SoundFile(filename)) for filename in filenames]
+        first = sources[0]
+        if any((source.samplerate, source.channels, len(source)) != (first.samplerate, first.channels, len(first)) for source in sources):
+            raise ValueError('子混音声部的采样率、声道或帧数不一致。')
+        target = stack.enter_context(sf.SoundFile(output, 'w', samplerate=first.samplerate, channels=first.channels, subtype='FLOAT'))
+        for start in range(0, len(first), 262144):
+            frames = min(262144, len(first) - start)
+            mix = np.zeros((frames, first.channels), dtype='float32')
+            for source in sources:
+                mix += source.read(frames, dtype='float32', always_2d=True)
+            target.write(mix)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--input', required=True)
@@ -93,17 +113,26 @@ def main():
     p.add_argument('--start-seconds',type=float,default=0)
     p.add_argument('--duration-seconds',type=float)
     p.add_argument('--decode-only', action='store_true')
+    p.add_argument('--detect-tempo', action='store_true')
+    p.add_argument('--tempo-model')
+    p.add_argument('--mode', choices=['split', 'chords'])
     p.add_argument('--research-model', action='store_true')
     p.add_argument('--mega-model', action='store_true')
-    p.add_argument('--device',choices=['cpu','cuda'],default='cpu')
+    p.add_argument('--drum-pieces', action='store_true')
+    p.add_argument('--device',choices=['cpu','cuda','mps'],default='cpu')
     p.add_argument('--cpu-threads',type=int,default=0)
     p.add_argument('--memory-mode',choices=['balanced','low'],default='balanced')
     args = p.parse_args()
     if args.research_model and args.mega_model:
         raise ValueError('一次分析只能选择一个分离模型。')
+    if args.drum_pieces and not args.mega_model:
+        raise ValueError('鼓件分离需要 Mega 模型。')
+    if args.mode == 'split' and not (args.research_model or args.mega_model) or args.mode == 'chords' and (args.research_model or args.mega_model) or args.mode and args.decode_only:
+        raise ValueError('音频任务模式与模型设置冲突。')
+    if args.tempo_model and not args.detect_tempo or args.detect_tempo and (not args.decode_only or args.research_model or args.mega_model):
+        raise ValueError('曲速检测必须单独运行。')
     import numpy as np
     import soundfile as sf
-    import librosa
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     emit('decoding', .02, '读取本地音频')
@@ -112,7 +141,7 @@ def main():
         raise ValueError('当前支持不超过两小时的单声道或立体声音频；不会截断输入。')
     expected = math.ceil(info.duration * 44100) * 8
     # Output plus disk-backed six-stem accumulation and final WAV files.
-    required = expected * (15 if args.research_model or args.mega_model else 1) + 64 * 1024 * 1024
+    required = expected * (24 if args.drum_pieces else 15 if args.research_model or args.mega_model else 1) + 64 * 1024 * 1024
     if shutil.disk_usage(out).free < required:
         raise ValueError('分析缓存所在磁盘空间不足，预计至少需要 %.2f GB 可用空间。' % (required / 1024**3))
     files, stems = [], []
@@ -125,10 +154,18 @@ def main():
         resampler = soxr.ResampleStream(source.samplerate, 44100, 2, dtype='float32') if source.samplerate != 44100 else None
         if not math.isfinite(args.start_seconds) or args.start_seconds<0 or args.start_seconds>=info.duration:
             raise ValueError('片段起点超出源音频。')
-        source.seek(round(args.start_seconds*source.samplerate))
-        count=round(args.duration_seconds*source.samplerate) if args.duration_seconds is not None else len(source)-source.tell()
-        if count<=0 or source.tell()+count>len(source)+1:raise ValueError('片段范围超出源音频。')
-        finish=min(len(source),source.tell()+count)
+        start_frame = round(args.start_seconds * source.samplerate)
+        end_frame = len(source)
+        if args.duration_seconds is not None:
+            end_seconds = args.start_seconds + args.duration_seconds
+            if not math.isfinite(end_seconds) or args.duration_seconds <= 0:
+                raise ValueError('片段范围超出源音频。')
+            # Round both absolute boundaries so adjacent clips share a sample edge.
+            end_frame = round(end_seconds * source.samplerate)
+        finish = min(len(source), end_frame)
+        if finish <= start_frame or end_frame > len(source) + 1:
+            raise ValueError('片段范围超出源音频。')
+        source.seek(start_frame)
         for block in source.blocks(blocksize=262144,frames=finish-source.tell(), dtype='float32', always_2d=True):
             if not np.isfinite(block).all():
                 raise ValueError('音频包含无效采样。')
@@ -143,7 +180,8 @@ def main():
         stems.append(dict(id=str(uuid.uuid4()), role='original', name='原始音频', assetId=source_id, gain=1, muted=False, solo=False))
     if args.mega_model:
         from audio_mega import separate_mega
-        model_files, model_stems = separate_mega(source_path, out, args.models, emit,device=args.device,threads=args.cpu_threads,memory_mode=args.memory_mode)
+        drum_options = {'drum_pieces': True} if args.drum_pieces else {}
+        model_files, model_stems = separate_mega(source_path, out, args.models, emit,device=args.device,threads=args.cpu_threads,memory_mode=args.memory_mode,**drum_options)
         files.extend(model_files)
         stems.extend(model_stems)
     if args.research_model:
@@ -199,26 +237,52 @@ def main():
         del accumulator, weight
         accumulator_path.unlink()
         weight_path.unlink()
-    emit('analyzing', .8, '检测固定速度与拍点')
-    bpm, first, beats, chords = (120.0, 0.0, [], []) if args.decode_only else analyze(source_path)
+    analysis_performed = not args.decode_only and args.mode != 'split'
+    if analysis_performed:
+        emit('analyzing', .8, '检测固定速度与拍点')
+    # BPM is a schema placeholder when analysisPerformed is false, not an estimate.
+    bpm, first, beats, chords = analyze(source_path) if analysis_performed else (120.0, 0.0, [], [])
     if args.mega_model:
         from audio_mega import MODEL_ID, MODEL_VERSION
-        model_info = dict(id=MODEL_ID, version=MODEL_VERSION)
+        model_info = dict(id=MODEL_ID, version=MODEL_VERSION + ('/drum-pieces-v1' if args.drum_pieces else ''))
         compute_metrics=json.loads((out/'model-metrics.json').read_text(encoding='utf-8'))
         model_info.update(device=compute_metrics['device'],memoryProfile=compute_metrics['memoryProfile'])
     else:
         model_info = dict(id=MODEL if args.research_model else 'librosa-analysis', version='4.0.1/' + ALGORITHM if args.research_model else '0.11.0/' + ALGORITHM)
-    workspace = dict(id=str(uuid.uuid4()), name=args.name, sourceAssetId=source_id, duration=frames / rate, sampleRate=rate, frames=frames, stems=stems, bpm=bpm, firstBeat=first, beats=beats, chords=chords, model=model_info, loop=dict(enabled=False, start=0, end=frames / rate))
+    workspace = dict(id=str(uuid.uuid4()), name=args.name, sourceAssetId=source_id, duration=frames / rate, sampleRate=rate, frames=frames, stems=stems, analysisPerformed=analysis_performed, bpm=bpm, firstBeat=first, beats=beats, chords=chords, model=model_info, loop=dict(enabled=False, start=0, end=frames / rate))
+    if args.detect_tempo:
+        from audio_tempo import detect_tempo
+        tempo, backend = None, 'spectral'
+        if args.tempo_model:
+            emit('tempo', .84, '正在用 Beat This! 检测拍点与小节重拍')
+            try:
+                from audio_neural_tempo import detect_neural_tempo
+                tempo = detect_neural_tempo(source_path, args.tempo_model)
+                backend = 'beat-this'
+            except Exception as error:
+                print('Beat This! unavailable: ' + type(error).__name__, file=sys.stderr)
+                emit('tempo-fallback', .90, '神经网络测拍不可用，使用基础拍点检测')
+        if tempo is None:
+            emit('tempo', .92, '正在检查是否有稳定的重复节拍')
+            tempo = detect_tempo(source_path)
+            if tempo:
+                tempo.update(method='spectral', stable=True, downbeat=False)
+        workspace['tempoDetection'] = backend
+        if tempo:
+            workspace['tempoAnalysis'] = tempo
     payload = dict(workspace=workspace, files=files, algorithm=ALGORITHM)
     temporary = out / 'result.json.tmp'
     temporary.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False), encoding='utf-8')
     temporary.replace(out / 'result.json')
-    emit('complete', 1, '音频与分析已就绪，可预览后应用')
+    emit('complete', 1, '分轨已就绪' if args.mode == 'split' else '音频与分析已就绪，可预览后应用')
 
 
 if __name__ == '__main__':
     try:
-        main()
+        if sys.argv[1:2] == ['--mix-stems']:
+            mix_stems(sys.argv[2], sys.argv[3:])
+        else:
+            main()
     except Exception as error:
         from audio_mega import CudaFallback
         if isinstance(error,CudaFallback):

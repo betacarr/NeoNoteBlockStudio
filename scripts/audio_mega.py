@@ -3,6 +3,7 @@ import ctypes
 import hashlib
 import json
 import os
+import sys
 import time
 import uuid
 import subprocess
@@ -20,6 +21,9 @@ MODEL_VERSION = 'v1.0.21/c6282089/five-residual-v5'
 TARGETS = ['vocal', 'drums', 'bass', 'guitar', 'piano']
 ROLES = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other']
 NAMES = ['人声', '鼓', '贝斯', '吉他', '钢琴', '其他（残余）']
+DRUM_TARGETS = ['kick', 'snare', 'hh', 'toms']
+DRUM_ROLES = ['kick', 'snare', 'hi-hat', 'toms', 'other-drums']
+DRUM_NAMES = ['底鼓', '军鼓', '踩镲', '通鼓', '其他鼓和打击乐（含镲片残余）']
 
 class CudaFallback(RuntimeError):
     """One optional CUDA attempt may fall back to the complete CPU path."""
@@ -106,7 +110,7 @@ def peak_memory():
             return int(counters.peak)
         return None
     import resource
-    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024)
+    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == 'darwin' else 1024))
 
 
 def verify(filename, expected):
@@ -124,7 +128,7 @@ def load_model(models, emit, active_targets=TARGETS, device='cpu', threads=0, me
     from mega_roformer import BSRoformer
     from packaging.version import Version
     modern=Version(torch.__version__.split('+')[0])>=Version('2.8')
-    if device not in ('cpu','cuda') or not isinstance(threads,int) or not 0<=threads<=16:
+    if device not in ('cpu','cuda','mps') or not isinstance(threads,int) or not 0<=threads<=16:
         raise ValueError('无效的计算设备或 CPU 线程数。')
     free_memory=available_memory();profile=memory_profile(memory_mode,free_memory)
     required_memory=(3 if modern else 5)*1024**3
@@ -151,6 +155,10 @@ def load_model(models, emit, active_targets=TARGETS, device='cpu', threads=0, me
         torch.backends.cuda.matmul.allow_tf32=False;torch.backends.cudnn.allow_tf32=False
         torch.set_float32_matmul_precision('highest')
         torch.backends.cudnn.deterministic=True;torch.cuda.reset_peak_memory_stats()
+    if device=='mps':
+        if not torch.backends.mps.is_available():raise RuntimeError('Apple MPS 不可用，请使用 CPU。')
+        # Keep a conservative allocator budget on shared-memory Macs.
+        torch.mps.set_per_process_memory_fraction(.65)
     directory = Path(models) / 'mvsep-mega-53'
     emit('model', .05, '校验已下载的 Mega 官方模型资源；不联网')
     verify(directory / CONFIG, CONFIG_SHA)
@@ -167,7 +175,7 @@ def load_model(models, emit, active_targets=TARGETS, device='cpu', threads=0, me
     indices = [labels.index(name) for name in active_targets] if active_targets is not None else list(range(53))
     torch.set_num_threads(max(1,min(threads or 8,os.cpu_count() or 1)))
     started = time.perf_counter()
-    emit('model', .07, '准备 Mega FP32 权重；%s，%s内存模式' % ('CUDA 实验加速' if device=='cuda' else 'CPU %d 线程' % torch.get_num_threads(),'低占用' if profile=='low' else '均衡'))
+    emit('model', .07, '准备 Mega FP32 权重；%s，%s内存模式' % ('CUDA 实验加速' if device=='cuda' else 'Apple MPS 实验加速' if device=='mps' else 'CPU %d 线程' % torch.get_num_threads(),'低占用' if profile=='low' else '均衡'))
     if modern:
         with torch.device('meta'):model=BSRoformer(**config['model'])
     else:model=BSRoformer(**config['model'])
@@ -187,8 +195,8 @@ def load_model(models, emit, active_targets=TARGETS, device='cpu', threads=0, me
         if name!='mask_estimators':module.to(device=device,dtype=torch.float32)
     model.eval();model.requires_grad_(False)
     for block in model.layers:
-        block[-2].inference_batch_limit=1 if device=='cuda' else 8 if profile=='low' else 0
-        block[-1].inference_batch_limit=32 if device=='cuda' else 64 if profile=='low' else 0
+        block[-2].inference_batch_limit=1 if device in ('cuda','mps') else 8 if profile=='low' else 0
+        block[-1].inference_batch_limit=32 if device in ('cuda','mps') else 64 if profile=='low' else 0
     if Version(torch.__version__.split('+')[0]) < Version('2.2'):
         from mega_roformer.attend import Attend
         for module in model.modules():
@@ -205,13 +213,17 @@ def load_model(models, emit, active_targets=TARGETS, device='cpu', threads=0, me
     return model, config, indices, time.perf_counter() - started
 
 
-def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memory_mode='balanced'):
+def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memory_mode='balanced', drum_pieces=False):
     import numpy as np
     import soundfile as sf
     import torch
     started = time.perf_counter()
+    targets = TARGETS + DRUM_TARGETS if drum_pieces else TARGETS
+    roles = ROLES + DRUM_ROLES if drum_pieces else ROLES
+    names = NAMES + DRUM_NAMES if drum_pieces else NAMES
+    target_options = {'active_targets': targets} if drum_pieces else {}
     with progress_pulse(emit,'model',.07,'加载本地模型'):
-        model, config, indices, loading = load_model(models, emit,device=device,threads=threads,memory_mode=memory_mode)
+        model, config, indices, loading = load_model(models, emit,device=device,threads=threads,memory_mode=memory_mode,**target_options)
     actual_device=getattr(model,'_neonbs_device','cpu')
     info = sf.info(source_path)
     rate, frames = info.samplerate, info.frames
@@ -223,7 +235,7 @@ def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memor
     starts, padding, step = chunk_plan(frames, window, int(config['inference']['num_overlap']))
     total = frames + 2 * padding
     accumulator_path, weight_path = out / 'mega-accumulator.tmp', out / 'mega-envelope.tmp'
-    accumulator = np.memmap(accumulator_path, dtype='float32', mode='w+', shape=(5, frames, 2))
+    accumulator = np.memmap(accumulator_path, dtype='float32', mode='w+', shape=(len(targets), frames, 2))
     weights = np.memmap(weight_path, dtype='float32', mode='w+', shape=(frames,))
     accumulator[:] = 0
     weights[:] = 0
@@ -234,8 +246,7 @@ def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memor
             if not np.isfinite(block).all():
                 raise ValueError('Mega 输入包含无效采样。')
             # Official forward supports target selection after its shared encoder.
-            # This selects the exact five checkpoint heads without renaming or
-            # summing overlapping parent/child categories from all 53 outputs.
+            # Keep the broad heads and drum-kit predictions on separate paths.
             input_tensor = torch.from_numpy(block.T.copy())[None].to(actual_device)
             # The reference always evaluates a full configured window. Attention
             # context changes if a short tail is instead evaluated unpadded.
@@ -249,7 +260,7 @@ def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memor
                     result = model(input_tensor, active_stem_ids=indices)[0, :, :, :len(block)].cpu()
             except torch.cuda.OutOfMemoryError as error:
                 raise CudaFallback('本次 GPU 显存不足，将释放本次 GPU 工作进程并转回 CPU。') from error
-            if tuple(result.shape) != (5, 2, len(block)) or not bool(torch.isfinite(result).all()):
+            if tuple(result.shape) != (len(targets), 2, len(block)) or not bool(torch.isfinite(result).all()):
                 raise ValueError('Mega 返回的时间轴、声道或数值无效。')
             envelope = chunk_envelope(window, start, total, step)
             begin, end = max(start, padding), min(start + len(block), padding + frames)
@@ -261,9 +272,9 @@ def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memor
             emit('separating', .12 + .65 * (index + 1) / len(starts), 'Mega 试用分轨 %d/%d：五类预测＋残余' % (index + 1, len(starts)))
             del result
     inference_seconds = time.perf_counter() - inference_started
-    ids = [str(uuid.uuid4()) for _ in ROLES]
+    ids = [str(uuid.uuid4()) for _ in roles]
     handles = [sf.SoundFile(out / (asset_id + '.wav'), 'w', samplerate=rate, channels=2, subtype='FLOAT') for asset_id in ids]
-    energies, peaks, cross = np.zeros(6), np.zeros(6), np.zeros((6, 6))
+    energies, peaks, cross = np.zeros(len(roles)), np.zeros(len(roles)), np.zeros((len(roles), len(roles)))
     closure_peak = 0.0
     try:
         with sf.SoundFile(source_path) as source:
@@ -271,12 +282,17 @@ def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memor
                 end = min(frames, start + 262144)
                 original = source.read(end - start, dtype='float32', always_2d=True)
                 predictions = accumulator[:, start:end] / np.maximum(weights[start:end, None], 1e-8)
-                residual = original - predictions.sum(axis=0)
-                all_stems = np.concatenate([predictions, residual[None]], axis=0)
-                closure_peak = max(closure_peak, float(np.max(np.abs(all_stems.sum(axis=0) - original))))
+                broad = predictions[:len(TARGETS)]
+                residual = original - broad.sum(axis=0)
+                all_stems = np.concatenate([broad, residual[None]], axis=0)
+                if drum_pieces:
+                    pieces = predictions[len(TARGETS):]
+                    drum_residual = broad[TARGETS.index('drums')] - pieces.sum(axis=0)
+                    all_stems = np.concatenate([all_stems, pieces, drum_residual[None]], axis=0)
+                closure_peak = max(closure_peak, float(np.max(np.abs(all_stems[:len(ROLES)].sum(axis=0) - original))))
                 for index, handle in enumerate(handles):
                     handle.write(all_stems[index])
-                flat = all_stems.reshape(6, -1).astype('float64')
+                flat = all_stems.reshape(len(roles), -1).astype('float64')
                 energies += np.sum(flat ** 2, axis=1)
                 peaks = np.maximum(peaks, np.max(np.abs(flat), axis=1))
                 cross += flat @ flat.T
@@ -284,13 +300,13 @@ def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memor
         for handle in handles:
             handle.close()
     query_chunk = max((getattr(module, 'cpu_query_chunk_size', 0) for module in model.modules()), default=0) if hasattr(model, 'modules') else None
-    execution=dict(device=actual_device,attentionBackend='math-fp32' if actual_device=='cuda' else 'native-cpu',memoryProfile=getattr(model,'_neonbs_memory_profile','balanced'),availableMemoryBeforeBytes=getattr(model,'_neonbs_available_memory',None),loader=getattr(model,'_neonbs_loader','test'),gpuFreeBeforeBytes=getattr(model,'_neonbs_gpu_free',None),gpuCudaApiFreeBeforeBytes=getattr(model,'_neonbs_gpu_api_free',None),gpuPhysicalFreeBeforeBytes=getattr(model,'_neonbs_gpu_smi_free',None),gpuAllocatorBudgetBytes=getattr(model,'_neonbs_gpu_budget',None),gpuPeakAllocatedBytes=torch.cuda.max_memory_allocated() if actual_device=='cuda' else None,gpuPeakReservedBytes=torch.cuda.max_memory_reserved() if actual_device=='cuda' else None)
+    execution=dict(device=actual_device,attentionBackend='math-fp32' if actual_device=='cuda' else 'native-mps' if actual_device=='mps' else 'native-cpu',memoryProfile=getattr(model,'_neonbs_memory_profile','balanced'),availableMemoryBeforeBytes=getattr(model,'_neonbs_available_memory',None),loader=getattr(model,'_neonbs_loader','test'),gpuFreeBeforeBytes=getattr(model,'_neonbs_gpu_free',None),gpuCudaApiFreeBeforeBytes=getattr(model,'_neonbs_gpu_api_free',None),gpuPhysicalFreeBeforeBytes=getattr(model,'_neonbs_gpu_smi_free',None),gpuAllocatorBudgetBytes=getattr(model,'_neonbs_gpu_budget',None),gpuPeakAllocatedBytes=torch.cuda.max_memory_allocated() if actual_device=='cuda' else None,gpuPeakReservedBytes=torch.cuda.max_memory_reserved() if actual_device=='cuda' else None)
     del accumulator, weights, model
     accumulator_path.unlink()
     weight_path.unlink()
     metrics = dict(model=MODEL_ID, version=MODEL_VERSION, configSha256=CONFIG_SHA, checkpointSha256=WEIGHTS_SHA,
         torchVersion=torch.__version__, **execution, threads=torch.get_num_threads(), sampleRate=rate, frames=frames,
-        targetNames=TARGETS, targetIndices=indices, windowFrames=window, overlapFrames=window-step, chunks=len(starts),
+        targetNames=targets, targetIndices=indices, windowFrames=window, overlapFrames=window-step, chunks=len(starts),
         stepFrames=step, fadeFrames=window//10, borderPaddingFrames=padding, inputNormalization=False,
         upstreamChunks=(total+step-1)//step, skippedPaddingOnlyChunks=(total+step-1)//step-len(starts),
         cpuQueryChunkFrames=query_chunk,
@@ -302,7 +318,6 @@ def separate_mega(source_path, out, models, emit, device='cpu', threads=0, memor
         nativeSixStem=False, semanticExclusivityVerified=False,
         warning='其他为原混音减五类预测的残余；代数重构不证明声部互斥，残余可能含抵消与泄漏。')
     (out / 'model-metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
-    files = [dict(id=asset_id, name=name + '.wav', file=asset_id + '.wav', mime='audio/wav') for asset_id, name in zip(ids, NAMES)]
-    stems = [dict(id=str(uuid.uuid4()), role=role, name=name, assetId=asset_id, gain=1, muted=False, solo=False) for asset_id, role, name in zip(ids, ROLES, NAMES)]
+    files = [dict(id=asset_id, name=name + '.wav', file=asset_id + '.wav', mime='audio/wav') for asset_id, name in zip(ids, names)]
+    stems = [dict(id=str(uuid.uuid4()), role=role, name=name, assetId=asset_id, gain=1, muted=False, solo=False) for asset_id, role, name in zip(ids, roles, names)]
     return files, stems
-

@@ -20,7 +20,8 @@ const read = (stored: string | null, internal = false): Preferences => Function(
 describe('public appearance access and stored preference compatibility', () => {
   it('restores an opted-in glass preference while preserving unrelated editor preferences', () => {
     const saved = { appearance: 'liquid-glass', preset: 'logic', snap: 32, noteLength: 8, showMixer: true, showLibrary: false, showInspector: true, shortcuts: { save: 'Ctrl+S' } };
-    expect(read(JSON.stringify(saved))).toEqual(saved);
+    expect(read(JSON.stringify(saved))).toEqual({ ...saved, metronome: false });
+    expect(read(JSON.stringify({ ...saved, metronome: true })).metronome).toBe(true);
   });
   it('falls back to classic for missing or malformed preferences', () => {
     expect(read(null).appearance).toBe('classic');

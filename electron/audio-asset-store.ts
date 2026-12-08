@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { open, stat, realpath, mkdir, copyFile, unlink } from 'node:fs/promises';
+import { open, stat, realpath, mkdir, copyFile, unlink, type FileHandle } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { Readable, Transform } from 'node:stream';
@@ -16,23 +16,37 @@ const same = (a: AudioFileAsset, b: AudioFileAsset) => ['sha256','bytes','sample
 const within = (root: string, target: string) => { const relative = path.relative(root, target); return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); };
 async function digest(filename: string): Promise<string> { const hash = createHash('sha256'); for await (const chunk of createReadStream(filename)) hash.update(chunk); return hash.digest('hex'); }
 
-/** Small header reads plus streamed hashing: song length never becomes an IPC buffer. */
+/** Reads only the WAV layout, regardless of the audio duration. */
+export async function readAudioWavLayout(file: FileHandle) {
+  const details = await file.stat(), header = Buffer.alloc(12);
+  await file.read(header, 0, header.length, 0);
+  if (!details.isFile() || header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') throw new Error('音频资源不是有效 WAV。');
+  let format: Buffer | undefined, dataSize = -1, dataOffset = 0;
+  const chunk = Buffer.alloc(8);
+  for (let position = 12, chunks = 0; position + 8 <= details.size && chunks < 10000; chunks++) {
+    await file.read(chunk, 0, 8, position);
+    const size = chunk.readUInt32LE(4), start = position + 8;
+    if (start + size > details.size) throw new Error('音频 WAV 数据不完整。');
+    const type = chunk.toString('ascii', 0, 4);
+    if (type === 'fmt ' && size >= 16 && size <= 65554) {
+      format = Buffer.alloc(size);
+      await file.read(format, 0, size, start);
+      if (![1, 3, 65534].includes(format.readUInt16LE(0))) throw new Error('音频 WAV 编码不支持。');
+    }
+    if (type === 'data') { dataSize = size; dataOffset = start; }
+    position = start + size + size % 2;
+  }
+  if (!format) throw new Error('音频 WAV 采样信息无效。');
+  const channels = format.readUInt16LE(2), sampleRate = format.readUInt32LE(4), alignment = format.readUInt16LE(12);
+  if (!alignment || !channels || sampleRate < 8000 || dataSize < 0 || dataSize % alignment) throw new Error('音频 WAV 采样信息无效。');
+  return { bytes: details.size, sampleRate, frames: dataSize / alignment, channels, alignment, format, dataOffset };
+}
+
 export async function inspectAudioWav(filename: string): Promise<Meta & { bytes: number }> {
   const file = await open(filename, 'r');
   try {
-    const details = await file.stat(), header = Buffer.alloc(12); await file.read(header, 0, 12, 0);
-    if (!details.isFile() || header.toString('ascii',0,4) !== 'RIFF' || header.toString('ascii',8,12) !== 'WAVE') throw new Error('音频资源不是有效 WAV。');
-    let sampleRate = 0, channels = 0, alignment = 0, dataSize = -1;
-    for (let position = 12, chunks = 0; position + 8 <= details.size && chunks < 10000; chunks++) {
-      const chunk = Buffer.alloc(8); await file.read(chunk,0,8,position); const size = chunk.readUInt32LE(4), start = position + 8;
-      if (start + size > details.size) throw new Error('音频 WAV 数据不完整。');
-      const type = chunk.toString('ascii',0,4);
-      if (type === 'fmt ' && size >= 16) { const fmt = Buffer.alloc(16); await file.read(fmt,0,16,start); const format = fmt.readUInt16LE(0); if (![1,3,65534].includes(format)) throw new Error('音频 WAV 编码不支持。'); channels=fmt.readUInt16LE(2); sampleRate=fmt.readUInt32LE(4); alignment=fmt.readUInt16LE(12); }
-      if (type === 'data') dataSize = size;
-      position = start + size + size % 2;
-    }
-    if (!alignment || !channels || sampleRate < 8000 || dataSize < 0 || dataSize % alignment) throw new Error('音频 WAV 采样信息无效。');
-    return { bytes: details.size, sampleRate, frames: dataSize / alignment, channels };
+    const { bytes, sampleRate, frames, channels } = await readAudioWavLayout(file);
+    return { bytes, sampleRate, frames, channels };
   } finally { await file.close(); }
 }
 

@@ -5,3 +5,103 @@
 .aa-files{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:8px 10px;background:var(--bg-well);border:1px solid var(--border-strong);border-radius:var(--radius-control)}.aa-files label{display:flex;align-items:center;gap:7px}.aa-files select{max-width:220px;min-height:28px;font:inherit;border-radius:var(--radius-control)}.aa-files button{white-space:nowrap}
 .aa-model-card{margin:10px 20px 0;padding:12px 15px;max-height:280px;overflow:auto;background:var(--glass-control);border:1px solid var(--border-strong);border-radius:var(--radius-card);flex-shrink:0}.aa-model-card>div:first-child{display:flex;align-items:center;justify-content:space-between;gap:10px}.aa-model-card h3{margin:0}.aa-model-card p{font-size:11px;margin-top:5px}.aa-model-card .aa-model-source{overflow-wrap:anywhere}.aa-model-card a{color:var(--fg-secondary)}.aa-model-card progress{width:100%;height:9px;margin-top:8px;accent-color:var(--fg-secondary)}.aa-model-actions{display:flex;gap:10px;align-items:center;margin-top:9px}.aa-model-actions>span{color:var(--fg-secondary);font-size:11px}
 .aa-compute{margin:6px 20px;font-size:11px;color:var(--fg-primary);flex-shrink:0}.aa-compute summary{cursor:pointer}.aa-compute>div{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 0}.aa-compute label{display:flex;gap:6px;align-items:center}.aa-compute select{min-height:26px;font:inherit}.aa-compute-result{margin:3px 20px;font-size:11px;color:var(--fg-secondary);flex-shrink:0}
+/* Stem Splitter controls and region chord editor. */
+.aa-split-dialog {width:min(500px,100%);height:auto;max-height:calc(100vh - 36px);overflow-y:auto}
+.aa-split-dialog header {padding:18px 24px 12px}
+.aa-split-dialog .aa-command {padding:6px 20px;border:0;flex-wrap:wrap}
+.aa-split-dialog .aa-warning {padding:0 20px}
+.aa-split-dialog .aa-message:empty {display:none}
+.aa-split-backdrop {background:#0009}
+.studio.workstation .audio-assist-dialog.aa-split-setup {
+  border-radius: 28px;
+  width:min(460px,100%);max-height:calc(100dvh - 36px);color:#e1e1e1;background:#292929;
+  border-color:#444;box-shadow:0 24px 64px #0009;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color-scheme:dark;
+}
+.aa-split-setup header {padding:20px 28px 25px;border:0;flex-shrink:0}
+.aa-split-setup h2 {margin:0;font-size:15px;font-weight:700;line-height:19px}
+.aa-split-setup p,.aa-split-setup small {color:#a9a9a9}
+.aa-split-setup footer {
+  flex-shrink:0;padding:18px 19px 18px;gap:8px;border:0;background:transparent;
+}
+.aa-split-setup footer button {min-width:50px;min-height:24px;padding:3px 11px;border:0;border-radius:6px;background:#3c3c3c;color:#e8e8e8}
+.aa-split-setup footer button.primary {background:#087fff;color:#fff}
+.aa-split-setup footer button:enabled:hover {filter:brightness(1.15)}
+.aa-split-setup footer .aa-split-help-button {
+  display:grid;place-items:center;min-width:24px;width:24px;height:24px;padding:0;
+  margin-right:auto;border-radius:50%;color:#dedede;background:#393939;font-size:15px;font-weight:600;
+}
+.aa-split-help {margin:10px 19px 0;flex-shrink:0}
+.aa-split-help p {margin-bottom:6px}
+.aa-split-help button {font-size:11px}
+.aa-chord-dialog .aa-empty small {max-width:520px}
+.audio-source-target {padding:12px 24px;display:flex;flex-wrap:wrap;gap:8px;background:#24282d}
+.audio-source-target small {margin-left:auto}
+.aa-split-options {padding:0 19px;flex-shrink:0}
+.aa-preset {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding:0 10px;background:#303030;border-radius:var(--radius-card,12px);font-size:13px}
+.aa-preset-control {position:relative;min-width:0}
+.aa-preset select {appearance:none;width:100%;min-height:38px;max-width:100%;padding:0 34px 0 8px;font:inherit;text-align:end;border:0;background:transparent;color:inherit}
+.aa-preset select option {background:#303030;color:#eee}
+.aa-preset-chevron {position:absolute;right:4px;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:#404040;pointer-events:none}
+.aa-split-setup .aa-stem-choice {display:block;margin:0 0 10px;padding:0 10px;border-radius:var(--radius-card,12px);background:#303030;overflow:hidden}
+.aa-split-setup .aa-stem-choice label {display:flex;align-items:center;gap:8px;font-size:13px}
+.aa-split-options input[type=checkbox] {width:16px;height:16px;margin:0;padding:0;flex-shrink:0;accent-color:#087fff}
+.aa-stem-option {position:relative}
+.aa-stem-choice .aa-stem-label {padding:6px 0;background:transparent;cursor:pointer}
+.aa-stem-label:has(input:disabled) {cursor:default}
+.aa-split-options :is(.aa-stem-label,.aa-submix-label) input {margin-left:auto}
+.aa-stem-icon {display:grid;place-items:center;width:48px;height:36px;flex-shrink:0;border-radius:5px;background:#006a80;color:#a2e6ef}
+.aa-stem-choice [data-role=vocals] .aa-stem-icon {background:#526ab2}
+.aa-stem-choice [data-role=drums] .aa-stem-icon {background:#007287}
+.aa-stem-choice [data-role=bass] .aa-stem-icon {background:#006880}
+.aa-stem-choice [data-role=guitar] .aa-stem-icon {background:#245d88;color:#b1daff}
+.aa-stem-choice [data-role=piano] .aa-stem-icon {background:#354e8a;color:#b7caff}
+.aa-stem-choice [data-role=other] .aa-stem-icon {background:#44398a;color:#cac2fa}
+.aa-split-setup .aa-stem-choice .aa-drum-pieces {position:absolute;right:22px;top:50%;transform:translateY(-50%);padding:0;background:transparent;color:#b0b0b0;font-size:12px;white-space:nowrap}
+.aa-split-options .aa-drum-pieces input[role=switch] {appearance:none;width:35px;height:16px;border:0;border-radius:10px;background:#494949;cursor:pointer}
+.aa-drum-pieces input[role=switch]::before {content:"";display:block;width:20px;height:12px;margin:2px;border-radius:8px;background:#e8e8e8}
+.aa-drum-pieces input[role=switch]:checked {background:#087fff}
+.aa-drum-pieces input[role=switch]:checked::before {transform:translateX(11px)}
+.aa-drum-pieces input[role=switch]:disabled {opacity:.45;cursor:default}
+.aa-submix {padding:0 10px;background:#303030;border-radius:var(--radius-card,12px)}
+.aa-submix-description {display:block;padding:10px 0;border-bottom:1px solid #ffffff10;font-size:11px}
+.aa-submix-row {position:relative}
+.aa-submix-label {display:flex;align-items:center;gap:8px;padding:7px 0;font-size:13px}
+.aa-submix-label .aa-stem-icon {background:#484848;color:#d5d5d5}
+.aa-submix-label:has(input:disabled) {opacity:.45}
+.aa-submix-row button {
+  display:grid;place-items:center;position:absolute;top:50%;right:22px;transform:translateY(-50%);
+  width:21px;height:21px;padding:0;border:0;background:transparent;color:#bababa;
+}
+.aa-submix-row button:enabled:hover {background:#424242}
+.aa-submix-summary {display:block;padding:0 0 8px 56px}
+.aa-submix-roles {display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;padding:8px 0;border-top:1px solid #ffffff10}
+.aa-submix-roles label {display:inline-flex;align-items:center;gap:4px}
+.aa-region-chords {grid-template-columns:minmax(0,1fr)}
+
+.aa-stem-choice > div + div {border-top:1px solid #ffffff10}
+.aa-kit-choices label {justify-content:space-between;padding:6px 0 6px 56px;border-top:1px solid #ffffff10;color:#d4d4d4}
+.aa-kit-choices .aa-unavailable-kit {color:#999}
+.aa-split-setup .aa-stem-option:has(.aa-stem-label:not(:has(input))) .aa-drum-pieces {right:0}
+
+@media (forced-colors: active) {
+  .aa-split-setup .aa-preset select {
+    appearance: auto;
+    border: 1px solid ButtonText;
+    padding: 0 8px;
+  }
+  .aa-split-setup .aa-preset-chevron,
+  .aa-split-setup .aa-drum-pieces input[role=switch]::before {
+    display: none;
+  }
+  .aa-split-setup .aa-drum-pieces input[role=switch] {
+    appearance: auto;
+    width: 16px;
+  }
+  .aa-split-setup footer button {
+    border: 1px solid ButtonText;
+  }
+  .aa-split-setup footer button:disabled {
+    border-color: GrayText;
+  }
+}

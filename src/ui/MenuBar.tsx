@@ -3,7 +3,7 @@ import './OverlayMotion.css';
 
 export interface MenuEntry { label: string; command: string; shortcut?: string; disabled?: boolean; checked?: boolean; separatorBefore?: boolean }
 export interface StudioMenu { label: string; items?: MenuEntry[]; command?: string }
-export function MenuBar({ menus, onCommand }: { menus: StudioMenu[]; onCommand: (command: string) => void }) {
+export function MenuBar({ menus, onCommand, label = '主菜单' }: { menus: StudioMenu[]; onCommand: (command: string) => void; label?: string }) {
   const [active, setActive] = useState<{ index: number; enter: boolean; last?: boolean } | null>(null);
   const root = useRef<HTMLElement>(null);
   const open = active?.index ?? null;
@@ -29,7 +29,7 @@ export function MenuBar({ menus, onCommand }: { menus: StudioMenu[]; onCommand: 
     setActive(null);
   };
 
-  return <nav className="studio-menu" aria-label="主菜单" role="menubar" ref={root} onBlur={event => {
+  return <nav className="studio-menu" aria-label={label} role="menubar" ref={root} onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) close();
   }} onKeyDown={event => {
     // Focused menu controls own keys even when only a closed trigger is focused.

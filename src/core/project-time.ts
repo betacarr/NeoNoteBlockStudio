@@ -1,4 +1,5 @@
 import { isDraft, original } from 'immer';
+import { migrateChordTicks } from './chord-track';
 import { MAX_PROJECT_TICK } from './expansion';
 import type { Project, Region } from './types';
 
@@ -89,6 +90,7 @@ function lastInWindow(onsets: number[], region: Region, inclusive: boolean): num
 
 /** Only the legacy reader uses this migration. It keeps PPQ and region links. */
 export function migrateProjectTicks(project: Project): boolean {
+  const migratedChords = migrateChordTicks(project);
   const fractionalPatterns = project.patterns.filter(pattern =>
     fractional(pattern.length) || pattern.notes.some(note => fractional(note.tick) || fractional(note.duration))
     || pattern.midiEvents?.some(event => fractional(event.tick)));
@@ -99,7 +101,7 @@ export function migrateProjectTicks(project: Project): boolean {
     || project.audioClips?.some(clip => fractional(clip.start)) || project.midi?.conductor.some(event => fractional(event.tick))
     || project.reference && fractional(project.reference.startTick)
     || project.cycle && (fractional(project.cycle.start) || fractional(project.cycle.end));
-  if (!changed) return false;
+  if (!changed) return migratedChords;
 
   const affectedPatternIds = new Set(fractionalPatterns.map(pattern => pattern.id));
   const affectedRegionIds = new Set(fractionalRegions.map(region => region.id));

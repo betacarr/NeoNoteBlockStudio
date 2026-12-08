@@ -81,3 +81,17 @@ describe('sample aligned stem mix and WAV', () => {
     const again = player.play(); player.dispose(); resume(); await again; expect(created).toBe(0);
   });
 });
+
+describe('separation-only analysis metadata', () => {
+  it('round trips unanalysed audio without applying its placeholder tempo', () => {
+    const {project,workspace}=fixture();
+    workspace.analysisPerformed=false; workspace.beats=[]; workspace.chords=[];
+    project.tempos=[{tick:0,bpm:87}];
+    validateAudioWorkspace(workspace,project.assets);
+    const reopened=openNbsx(saveNbsx(project));
+    expect(reopened.audioWorkspace?.analysisPerformed).toBe(false);
+    expect(applyAudioWorkspace(project,workspace,project.assets).tempos[0].bpm).toBe(87);
+    expect(()=>applyAudioWorkspace(project,workspace,project.assets,true)).toThrow('尚未分析曲速');
+    workspace.beats=[0];expect(()=>validateAudioWorkspace(workspace,project.assets)).toThrow('未执行分析');
+  });
+});

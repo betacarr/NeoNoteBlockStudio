@@ -88,7 +88,7 @@ export function createAudioClipClipboard(project: Project, ids: ReadonlySet<stri
   assertClipboard(clipboard); return structuredClone(clipboard);
 }
 
-function assertProjectSize(project: Project): void {
+export function assertAudioProjectSize(project: Project): void {
   const budget = sizeBudget();
   budget.addJson({ ...project, modifiedAt: NBSX_SAVE_TIMESTAMP, tracks: [], patterns: [], regions: [], audioClips: [], instruments: [], assets: [],
     ...(project.midi ? { midi: { ...project.midi, conductor: [] } } : {}) });
@@ -156,7 +156,7 @@ export function planAudioClipPaste(project: Project, clipboard: AudioClipClipboa
   });
   const candidate = { ...project, tracks: project.tracks.concat(tracks), assets: project.assets.concat(assets), audioClips: (project.audioClips ?? []).concat(clips) };
   if (clips.some(clip => !validTick(audioClipEnd(candidate, clip)))) throw new Error('音频片段粘贴终点超过工程范围。');
-  validateProject(candidate); validateAudioAssets(candidate.assets); requireEmbeddedAudioWorkspace(candidate); assertProjectSize(candidate);
+  validateProject(candidate); validateAudioAssets(candidate.assets); requireEmbeddedAudioWorkspace(candidate); assertAudioProjectSize(candidate);
   const diagnostics: Diagnostic[] = tracks.length ? [{ severity: 'info', code: 'audio-clipboard-tracks-created', message: `已补建 ${tracks.length} 条普通音频轨道。` }] : [];
   return { tracks, clips, assets, diagnostics, primaryClipId: ids.get(clipboard.primaryClipId)! };
 }
