@@ -111,8 +111,13 @@ class Source extends Node {
 }
 class Oscillator extends Node {
   type = ''; frequency = new Parameter(); onended?: () => void; when = Infinity;
+  submittedAt = Infinity; startTimes: number[] = [];
   constructor(context: Context) { super(context, 'oscillator'); }
-  start(when: number) { this.when = when; }
+  start(when: number) {
+    this.submittedAt = this.context.currentTime;
+    this.startTimes.push(when);
+    this.when = when;
+  }
   stop(_when?: number) {}
 }
 class Context {
@@ -180,6 +185,8 @@ describe('playback startup on the shared audio clock', () => {
     { mode: 'live', delay: 'reference source' },
     { mode: 'rendered', delay: 'reference source' },
     { mode: 'live', delay: 'sample source' },
+    { mode: 'live', delay: 'first click envelope' },
+    { mode: 'rendered', delay: 'first click envelope' },
   ])('aligns the first $mode pulse with the downbeat during slow $delay', async ({ mode, delay }) => {
     const { engine, project, context, stop } = fixture({ twoTracks: false });
     const main = new Pcm('main-pulse', 0, 4), reference = new Pcm('reference-pulse', 0, 4);
@@ -190,7 +197,16 @@ describe('playback startup on the shared audio clock', () => {
       context.decoded.push(reference);
       pulses.push(reference);
     }
-    if (delay === 'metronome lookahead') {
+    let restoreEnvelope = () => {};
+    if (delay === 'first click envelope') {
+      const ramp = Parameter.prototype.exponentialRampToValueAtTime;
+      const spy = vi.spyOn(Parameter.prototype, 'exponentialRampToValueAtTime')
+        .mockImplementationOnce(function (this: Parameter, value, time) {
+          context.currentTime += .16;
+          return ramp.call(this, value, time);
+        });
+      restoreEnvelope = () => spy.mockRestore();
+    } else if (delay === 'metronome lookahead') {
       const createOscillator = context.createOscillator.bind(context);
       vi.spyOn(context, 'createOscillator').mockImplementation(() => {
         if (context.oscillators.length === 1) context.currentTime += .1;
@@ -214,21 +230,30 @@ describe('playback startup on the shared audio clock', () => {
         expect(await engine.playRendered(project, Uint8Array.of(1), 0)).toBe(true);
       }
 
-      expect(context.currentTime).toBeCloseTo(.1, 10);
+      expect(context.currentTime).toBeCloseTo(delay === 'first click envelope' ? .16 : .1, 10);
       const [downbeat, nextBeat] = context.oscillators;
       expect(downbeat.frequency.value).toBe(1500);
-      const start = (delay === 'metronome lookahead' ? 0 : .1) + (mode === 'live' ? .05 : .03);
-      expect(downbeat.when).toBeCloseTo(start, 10);
+      expect(nextBeat.frequency.value).toBe(1000);
+      if (delay !== 'first click envelope') {
+        const start = (delay === 'metronome lookahead' ? 0 : .1) + (mode === 'live' ? .05 : .03);
+        expect(downbeat.when).toBeCloseTo(start, 10);
+      }
+      for (const click of [downbeat, nextBeat]) {
+        expect(click.startTimes).toEqual([click.when]);
+        expect(click.submittedAt).toBeLessThan(click.when);
+      }
       expect(nextBeat.when - downbeat.when).toBeCloseTo(1, 10);
       expect(context.sources).toHaveLength(pulses.length);
       for (const pulse of pulses) {
         const source = context.sources.find(candidate => candidate.buffer === pulse)!;
         expect(source.when, pulse.tag).toBeCloseTo(downbeat.when, 10);
-        expect(source.submittedAt, pulse.tag).toBeLessThanOrEqual(downbeat.when);
+        expect(source.startTimes, pulse.tag).toEqual([source.when]);
+        expect(source.submittedAt, pulse.tag).toBeLessThan(downbeat.when);
         expect(source.offset, pulse.tag).toBe(0);
         expect(source.signal(downbeat.when), pulse.tag).toBe(.5);
       }
     } finally {
+      restoreEnvelope();
       stop();
     }
   });

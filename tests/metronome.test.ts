@@ -56,8 +56,8 @@ describe('live metronome scheduling', () => {
   const grid = { ppq: 960, tempos: [{ tick: 0, bpm }], timeSignatures: [{ tick: 0, numerator: 4, denominator: 4 }] };
   const transport = { timing: createTempoMap(grid), startedAt: 10, from: 0, endTick: 64 * grid.ppq, loop: false };
 
-  function fixture(firstNodeDelay = 0, secondNodeDelay = 0) {
-    const clicks: { at: number; stop: number; hz: number }[] = [];
+  function fixture(firstNodeDelay = 0, secondNodeDelay = 0, firstEnvelopeDelay = 0) {
+    const clicks: { at: number; stop: number; hz: number; submittedAt: number }[] = [];
     let now = transport.startedAt;
     const voices = new Set<{ end: number; onended: () => void }>();
     const context = {
@@ -67,7 +67,8 @@ describe('live metronome scheduling', () => {
         const pulses: number[] = [];
         return { pulses, connect() {}, disconnect() {}, gain: {
           setValueAtTime(value: number, at: number) { if (value > 0) pulses.push(at); },
-          exponentialRampToValueAtTime() {},
+          exponentialRampToValueAtTime() { now += firstEnvelopeDelay; firstEnvelopeDelay = 0; },
+          cancelScheduledValues(from: number) { while (pulses.length && pulses.at(-1)! >= from) pulses.pop(); },
         } };
       },
       createOscillator() {
@@ -77,13 +78,17 @@ describe('live metronome scheduling', () => {
         const scheduled: typeof clicks = [];
         return {
           end: Infinity, onended() {},
-          frequency: { value: 0, setValueAtTime(value: number, at: number) { changes.set(at, value); } },
+          frequency: {
+            value: 0,
+            setValueAtTime(value: number, at: number) { changes.set(at, value); },
+            cancelScheduledValues(from: number) { for (const time of changes.keys()) if (time >= from) changes.delete(time); },
+          },
           connect(output: { pulses: number[] }) { pulses = output.pulses; }, disconnect() {},
           start(at: number) {
             expect(pulses[0]).toBe(at);
             voices.add(this);
             for (const time of pulses) {
-              const click = { at: time, stop: Infinity, hz: changes.get(time) ?? this.frequency.value };
+              const click = { at: time, submittedAt: now, stop: Infinity, hz: changes.get(time) ?? this.frequency.value };
               scheduled.push(click); clicks.push(click);
             }
           },
@@ -114,6 +119,41 @@ describe('live metronome scheduling', () => {
     metronome.pump(context);
     expect(clicks[1].at).toBeCloseTo(clock.startedAt + beat, 8);
     expect(clicks[1].hz).toBe(1000);
+  });
+
+  it.each([.03, .05])('submits the first group and 18 accented beats on time after cold automation (%s s lead)', lead => {
+    const { metronome, context, audible, pump } = fixture(.2, .1, .16);
+    const clock = metronome.start(context, grid, transport, lead);
+    metronome.pump(context);
+    pump(clock.startedAt - transport.startedAt + 5.501);
+    const played = audible().slice(0, 18);
+    expect(played).toHaveLength(18);
+    played.forEach(({ at, submittedAt, hz }, i) => {
+      expect(submittedAt).toBeLessThan(at);
+      expect(at).toBeCloseTo(clock.startedAt + i * beat, 8);
+      expect(hz).toBe(i % 4 === 0 ? 1500 : 1000);
+    });
+  });
+
+  it.each([96, 3840])('keeps every 50 ms pulse across a cold first envelope and slow second node (%i ticks)', endTick => {
+    const { metronome, context, audible, pump, voices } = fixture(0, .1, .16);
+    const project = { ...grid, tempos: [{ tick: 0, bpm: endTick === 96 ? 120 : 1200 }] };
+    const clock = metronome.start(context, project, { timing: createTempoMap(project), from: 0, endTick, loop: true }, .05);
+    metronome.pump(context);
+    const start = clock.startedAt - transport.startedAt;
+    for (const elapsed of [5.501, 11.002]) {
+      pump(start + elapsed);
+      expect(voices.size).toBeLessThanOrEqual(96);
+      const played = audible().filter(c => c.at <= context.currentTime);
+      expect(played).toHaveLength(Math.floor(elapsed / .05) + 1);
+      played.forEach(({ at, submittedAt, hz }, i) => {
+        expect(submittedAt).toBeLessThan(at);
+        expect(at).toBeCloseTo(clock.startedAt + i * .05, 8);
+        expect(hz).toBe(endTick === 96 || i % 4 === 0 ? 1500 : 1000);
+      });
+    }
+    metronome.setEnabled(false);
+    expect(audible().every(c => c.at <= context.currentTime)).toBe(true);
   });
 
   it.each([208, 1739, 5500])('keeps every 4/4 beat and accent across a %i ms renderer stall', stall => {
@@ -180,8 +220,9 @@ describe('live metronome scheduling', () => {
     const { metronome, context, pump, audible } = fixture(0, .1);
     const project = { ...grid, tempos: [{ tick: 0, bpm: 120 }] };
     const clock = metronome.start(context, project, { timing: createTempoMap(project), from: 0, endTick: 96, loop: true }, .03);
-    pump(0);
-    pump(5.631);
+    const start = clock.startedAt - transport.startedAt;
+    metronome.pump(context);
+    pump(start + 5.601);
     const played = audible().filter(c => c.at <= context.currentTime);
     expect(played).toHaveLength(113);
     played.forEach((c, i) => expect(c.at).toBeCloseTo(clock.startedAt + i * .05, 8));
@@ -232,6 +273,20 @@ describe('live metronome scheduling', () => {
     played.forEach((c, i) => {
       expect(c.at).toBeCloseTo(transport.startedAt + .05 + i * .05, 8);
       expect(c.hz).toBe(i % 4 === 0 ? 1500 : 1000);
+    });
+  });
+
+  it('recovers the remaining downbeats when the first pulse of a refill expires', () => {
+    const { metronome, pump, audible } = fixture(.01);
+    const project = { ...grid, tempos: [{ tick: 0, bpm: 120 }] };
+    metronome.configure(project, { ...transport, timing: createTempoMap(project), endTick: 96, loop: true });
+    pump(0);
+    const recovered = audible().slice(0, 18);
+    expect(recovered).toHaveLength(18);
+    recovered.forEach(({ at, submittedAt, hz }, i) => {
+      expect(at).toBeCloseTo(transport.startedAt + (i + 1) * .05, 8);
+      expect(submittedAt).toBeLessThan(at);
+      expect(hz).toBe(1500);
     });
   });
 

@@ -74,57 +74,100 @@ export class PlaybackMetronome {
     this.next = 0;
   }
 
-  /** New playback only. Share one start time with the rest of the audio graph,
-   * after cold Web Audio node creation, even if that took longer than the lead. */
+  /** Prepare close neighbours before anchoring the clock shared with samples.
+   * At 50 ms per pulse the second node is needed only 150 ms after the first. */
   start(context: AudioContext, project: MeterProject, transport: Omit<TransportClock, 'startedAt'>, lead: number) {
     const clock = { ...transport, startedAt: context.currentTime + lead };
     this.configure(project, clock);
-    if (this.enabled) {
-      const meter = this.meter ??= createMeterMap(project);
-      const first = nextMetronomeClick(meter, clock, clock.from);
-      if (first && first.at <= clock.from + clickLookaheadSeconds) {
-        this.schedule(context, first, clock, meter, lead);
-      }
+    if (!this.enabled) return clock;
+    const meter = this.meter ??= createMeterMap(project);
+    const first = nextMetronomeClick(meter, clock, clock.from);
+    if (!first || first.at > clock.from + clickLookaheadSeconds) return clock;
+
+    const groups = [this.prepare(context, first, clock, meter)];
+    const next = nextMetronomeClick(meter, clock, this.next);
+    if (next && next.at <= clock.from + 2 * groupSeconds) {
+      groups.push(this.prepare(context, next, clock, meter));
     }
+
+    // Even the first AudioParam writes can take longer than the entire lead
+    // on a cold renderer. Re-arm only unstarted nodes, before publishing the
+    // shared time. The normal path keeps the original 30/50 ms lead.
+    let allowance = lead;
+    for (let attempt = 0; ; attempt++) {
+      const now = context.currentTime;
+      clock.startedAt = now + allowance;
+      for (const group of groups) group.arm();
+      if (groups[0].start(lead / 2)) break;
+      const elapsed = context.currentTime - now;
+      if (attempt === 2) {
+        for (const group of groups) group.disconnect();
+        throw new Error('无法在节拍器起播前完成音频调度，请重试。');
+      }
+      for (const group of groups) group.reset();
+      allowance = lead + elapsed;
+    }
+    if (groups[1]) this.submitNext(groups[1]);
     return clock;
   }
 
-  private schedule(context: AudioContext, click: Click, clock: TransportClock, meter: MeterMap, startupLead?: number) {
+  private prepare(context: AudioContext, first: Click, clock: TransportClock, meter: MeterMap) {
+    const pulses = [first];
+    this.next = nextSearchTime(first.at);
+    while (this.next <= first.at + groupSeconds) {
+      const next = nextMetronomeClick(meter, clock, this.next);
+      if (!next || next.at > first.at + groupSeconds) break;
+      pulses.push(next);
+      this.next = nextSearchTime(next.at);
+    }
     const voice = context.createOscillator(), envelope = context.createGain();
     voice.type = 'sine';
-    voice.frequency.value = click.accent ? 1500 : 1000;
+    voice.frequency.value = first.accent ? 1500 : 1000;
     voice.connect(envelope); envelope.connect(context.destination);
-    voice.onended = () => { this.voices.delete(voice); voice.disconnect(); envelope.disconnect(); };
-    this.next = nextSearchTime(click.at);
-    const now = context.currentTime;
-    if (startupLead !== undefined) clock.startedAt = now + startupLead;
-    const when = clock.startedAt + (click.at - clock.from);
-    // Expired beats must not pile up on the next beat after a renderer stall.
-    if (now > when + timeTolerance(when)) {
-      voice.disconnect(); envelope.disconnect();
-      return;
-    }
-    // Prime a whole group on the first node too. A slow second allocation
-    // must not consume the next beat of a 50 ms loop.
-    const end = click.at + groupSeconds;
-    let at = when;
-    for (;;) {
-      envelope.gain.setValueAtTime(click.accent ? .16 : .09, at);
-      envelope.gain.exponentialRampToValueAtTime(.001, at + .023);
-      if (this.next > end) break;
-      const next = nextMetronomeClick(meter, clock, this.next);
-      if (!next || next.at > end) break;
-      // 24 ms is an integral number of cycles at both click frequencies.
-      // Hold the oscillator at zero phase and silence it between pulses.
-      envelope.gain.setValueAtTime(0, at + .024);
-      voice.frequency.setValueAtTime(0, at + .024);
-      click = next;
-      this.next = nextSearchTime(click.at);
-      at = clock.startedAt + (click.at - clock.from);
-      voice.frequency.setValueAtTime(click.accent ? 1500 : 1000, at);
-    }
-    this.voices.add(voice);
-    voice.start(when); voice.stop(at + .024);
+    const disconnect = () => { voice.disconnect(); envelope.disconnect(); };
+    voice.onended = () => { this.voices.delete(voice); disconnect(); };
+    const time = (click: Click) => clock.startedAt + (click.at - clock.from);
+    return {
+      first,
+      disconnect,
+      reset() {
+        envelope.gain.cancelScheduledValues(0);
+        voice.frequency.cancelScheduledValues(0);
+        voice.frequency.value = first.accent ? 1500 : 1000;
+      },
+      arm() {
+        for (let i = 0; i < pulses.length; i++) {
+          const click = pulses[i], at = time(click);
+          if (i) voice.frequency.setValueAtTime(click.accent ? 1500 : 1000, at);
+          envelope.gain.setValueAtTime(click.accent ? .16 : .09, at);
+          envelope.gain.exponentialRampToValueAtTime(.001, at + .023);
+          if (i + 1 < pulses.length) {
+            // 24 ms is an integral number of cycles at both click frequencies.
+            envelope.gain.setValueAtTime(0, at + .024);
+            voice.frequency.setValueAtTime(0, at + .024);
+          }
+        }
+      },
+      start: (reserve = 0) => {
+        const when = time(first);
+        // Keep time for the samples and reference track even after a seek
+        // where the first metronome click is later than the transport.
+        const deadline = reserve ? clock.startedAt - reserve : when;
+        if (context.currentTime > deadline + timeTolerance(deadline)) return false;
+        voice.start(when);
+        this.voices.add(voice);
+        voice.stop(time(pulses[pulses.length - 1]) + .024);
+        return true;
+      },
+    };
+  }
+
+  private submitNext(group: ReturnType<PlaybackMetronome['prepare']>) {
+    if (group.start()) return;
+    // A refill may expire during allocation. Skip only its first pulse so
+    // the next search can still recover the rest of this dense group.
+    group.disconnect();
+    this.next = nextSearchTime(group.first.at);
   }
 
   pump(context: AudioContext) {
@@ -138,7 +181,9 @@ export class PlaybackMetronome {
       const now = context.currentTime - clock.startedAt + clock.from;
       const click = nextMetronomeClick(meter, clock, Math.max(this.next, now, clock.from));
       if (!click || click.at + groupSeconds > horizon) return;
-      this.schedule(context, click, clock, meter);
+      const group = this.prepare(context, click, clock, meter);
+      group.arm();
+      this.submitNext(group);
     }
   }
 }

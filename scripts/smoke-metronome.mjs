@@ -79,9 +79,17 @@ async function installProbe(page, oscillatorNumber, delayMs, capturePulses = fal
 
     function observeParameter(parameter) {
       const events = [], setValue = parameter.setValueAtTime;
+      const cancel = parameter.cancelScheduledValues;
       parameter.setValueAtTime = function (value, when) {
         const result = setValue.call(this, value, when);
         events.push({ value, when });
+        return result;
+      };
+      parameter.cancelScheduledValues = function (when) {
+        const result = cancel.call(this, when);
+        for (let index = events.length - 1; index >= 0; index--) {
+          if (events[index].when >= when) events.splice(index, 1);
+        }
         return result;
       };
       return events;
@@ -157,7 +165,7 @@ async function installProbe(page, oscillatorNumber, delayMs, capturePulses = fal
         return { injectedMs, buffer, sameAudioClock: elapsed[0].context === context,
           clicks: elapsed.map(({ when, now, hz, delayed }) => ({ when, now, hz, delayed })) };
       },
-      readPulses: () => ({ injectedMs, peakVoices, firstWhen: clicks[0].when,
+      readPulses: () => ({ injectedMs, peakVoices, firstWhen: clicks[0].when, firstNow: clicks[0].now,
         delayedWhen: clicks.find(({ delayed }) => delayed)?.when, pulses: elapsedPulses() }),
       restore: () => {
         for (const { prototype, key, descriptor } of methods) {
@@ -179,7 +187,18 @@ async function stallRenderer(page, countMethod) {
   }, countMethod);
 }
 
-const report = { status: 'running', packaged: !!executablePath, platform: process.platform, root, rendererErrors: [] };
+// Check recorded times outside the renderer. A first submission must retain
+// positive lead; later submissions can meet the deadline exactly.
+function checkDeadlines(scenario, submissions, requireFirstLead = true) {
+  for (const [index, { when, now }] of submissions.entries()) {
+    const requireLead = requireFirstLead && index === 0;
+    if (requireLead ? now < when : now <= when) continue;
+    report.deadlineFailures.push({ scenario, beat: index + 1, when, now, lateMs: (now - when) * 1000 });
+  }
+}
+
+const report = { status: 'running', packaged: !!executablePath, platform: process.platform, root,
+  deadlineFailures: [], rendererErrors: [] };
 let desktop;
 try {
   desktop = await electron.launch({
@@ -192,9 +211,11 @@ try {
   page.setDefaultTimeout(30_000);
   await page.locator('.piano-viewport canvas').waitFor();
   await page.waitForFunction(name => document.title.includes(name), fixture.name);
-  const runtime = await desktop.evaluate(({ app }) => ({ packaged: app.isPackaged, profile: app.getPath('userData') }));
+  const runtime = await desktop.evaluate(({ app }) =>
+    ({ packaged: app.isPackaged, profile: app.getPath('userData'), arch: process.arch }));
   assert.equal(runtime.packaged, report.packaged);
   assert.equal(path.resolve(runtime.profile), profile);
+  report.arch = runtime.arch;
 
   const button = name => page.getByRole('button', { name, exact: true });
   const loop = button('循环播放工程');
@@ -215,6 +236,8 @@ try {
   assert.equal(first.buffer.duration, frames / rate, 'The first buffer must be the embedded test sample');
   first.skewMs = (first.buffer.when - downbeat.when) * 1000;
   assert.equal(first.buffer.when, downbeat.when, `The first sample and downbeat differ by ${first.skewMs} ms`);
+  checkDeadlines('first sample', [first.buffer]);
+  checkDeadlines('first downbeat', [downbeat]);
   assert(first.buffer.now < first.buffer.when && downbeat.now < downbeat.when,
     'Submit both starts before their shared Web Audio deadline');
   await button('停止并回到起点').click();
@@ -231,6 +254,7 @@ try {
   const continuity = await page.evaluate(() => window.__metronomeSmoke.read());
   const clicks = continuity.clicks.slice(0, 18);
   Object.assign(stall, { firstOscillatorDelayMs: continuity.injectedMs, clicks });
+  checkDeadlines('18 consecutive beats', clicks);
   const secondsPerBeat = 60 / fixture.tempos[0].bpm;
   assert(stall.firstOscillatorDelayMs >= 200 && clicks[0].delayed, 'The first click oscillator must incur the injected 200 ms delay');
   assert(stall.durationMs >= 5500, 'The renderer stall must last at least 5.5 seconds');
@@ -263,11 +287,17 @@ try {
   await button('暂停').waitFor();
   await page.waitForFunction(() => window.__metronomeSmoke.elapsedPulseCount() > 0);
   const shortStall = report.shortLoop = await stallRenderer(page, 'elapsedPulseCount');
-  assert(shortStall.durationMs >= 5500 && shortStall.after - shortStall.before >= 109,
+  const sustainedShortLoop = shortStall.durationMs >= 5500 && shortStall.after - shortStall.before >= 109;
+  if (!sustainedShortLoop) {
+    Object.assign(shortStall, await page.evaluate(() => window.__metronomeSmoke.readPulses()));
+  }
+  assert(sustainedShortLoop,
     'At least 109 queued 50 ms pulses must elapse during the 5.5 s stall');
   await page.waitForFunction(count => window.__metronomeSmoke.elapsedPulseCount() >= count, Math.max(111, shortStall.after + 1));
   const live = await page.evaluate(() => window.__metronomeSmoke.readPulses());
   Object.assign(shortStall, live);
+  checkDeadlines('50 ms short-loop first group', [{ when: live.firstWhen, now: live.firstNow }]);
+  checkDeadlines('50 ms short-loop beats', live.pulses, false);
   assert(live.injectedMs >= 100 && live.delayedWhen > live.firstWhen && live.delayedWhen <= live.pulses.at(-1).when,
     'The checked sequence must include the voice whose creation took 100 ms');
   assert(live.peakVoices <= 96, `The 50 ms loop queued ${live.peakVoices} live voices`);
@@ -289,6 +319,7 @@ try {
 
   report.pulses = await checkMetronomePulses(page);
   assert.deepEqual(report.rendererErrors, []);
+  assert.equal(report.deadlineFailures.length, 0, `Missed Web Audio submission deadlines: ${JSON.stringify(report.deadlineFailures)}`);
   report.status = 'passed';
 } catch (error) {
   report.status = 'failed';
