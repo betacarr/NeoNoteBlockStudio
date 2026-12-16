@@ -7,11 +7,18 @@ export const NBSX_SAVE_TIMESTAMP = '2000-01-01T00:00:00.000Z';
 const finite = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const identifier = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
+/** Convert an absolute pulse position without accumulating rounded durations.
+ * Only the remainder is multiplied, so a large valid source tick stays exact. */
+export function rescaleTick(tick: number, sourcePpq: number, targetPpq: number): number {
+  const quarters = Math.floor(tick / sourcePpq);
+  return quarters * targetPpq + Math.round((tick % sourcePpq) * targetPpq / sourcePpq);
+}
+
 export function assertNotes(notes: readonly Note[]): void {
   if (!Array.isArray(notes) || notes.length > MAX_NOTES) throw new Error('剪贴板音符超过 200 万个或内容无效。');
   const ids = new Set<string>();
   for (const note of notes) {
-    if (!note || !identifier(note.id) || ids.has(note.id) || !finite(note.tick, 0, MAX_TICK) || !finite(note.duration, 0, MAX_TICK)
+    if (!note || !identifier(note.id) || ids.has(note.id) || !finite(note.tick, 0, MAX_TICK) || !finite(note.duration, 0, MAX_TICK) || !Number.isInteger(note.tick) || !Number.isInteger(note.duration)
       || !finite(note.midi, 0, 127) || !Number.isInteger(note.midi) || !finite(note.velocity, 0, 1) || !finite(note.pan, -1, 1)
       || !finite(note.detune, -32768, 32767) || !finite(note.height, -64, 64)
       || note.instrumentId !== undefined && !identifier(note.instrumentId)) throw new Error('剪贴板包含无效音符参数或重复音符 ID。');

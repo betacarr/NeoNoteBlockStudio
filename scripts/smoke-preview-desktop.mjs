@@ -22,11 +22,8 @@ const { createProject, newTrack, newNote, saveNbsx } = await import(pathToFileUR
 const project = createProject('默认音色离线检查'); project.tracks = []; project.patterns = []; project.regions = [];
 project.audio.mode = 'studio'; project.audio.masterGain = .5;
 for (const [index, instrument] of project.instruments.entries()) {
-  const track = newTrack(`Sample ${index + 1} ${instrument.id}`, index, instrument.id); track.volume = .75;
-  // Use audible mixer levels and stagger the attacks through the meter's
-  // polling interval, instead of aliasing all short hits on a common grid.
-  const pattern = { id: `sample-pattern-${index}`, name: instrument.id, length: project.ppq * 8,
-    notes: Array.from({ length: 6 }, (_, n) => newNote(Math.round(project.ppq * (n * 1.25 + (index * 37 + n * 113) % 311 / 480)), 66)) };
+  const track = newTrack(`Sample ${index + 1} ${instrument.id}`, index, instrument.id); track.volume = .1;
+  const pattern = { id: `sample-pattern-${index}`, name: instrument.id, length: project.ppq * 4, notes: Array.from({ length: 8 }, (_, n) => newNote(n * project.ppq / 2, 66)) };
   project.tracks.push(track); project.patterns.push(pattern); project.regions.push({ id: `sample-region-${index}`, trackId: track.id, patternId: pattern.id, start: 0, length: pattern.length, offset: 0, loop: false });
 }
 assert.deepEqual(project.tracks.map(track => track.instrumentId), project.instruments.map(instrument => instrument.id));
@@ -59,25 +56,28 @@ try {
   await menu('文件', '打开 / 导入…'); await page.waitForFunction(() => document.title.includes('默认音色离线检查'));
   await menu('视图', '混音器'); await page.waitForFunction(() => !!document.querySelector('.mixer-strip'));
   report.loadedSamples = await page.locator('.sample-dot.loaded').count();
+  let observation;
   if (!missing) {
-    // Observe every displayed peak before playback begins. Polling over CDP can
-    // miss short percussion transients, especially with Rosetta overhead.
-    await page.evaluate(() => {
-      const state = window.__previewMeterObservation = { trackPeaks: {}, masterPeak: 0 };
-      const collect = () => {
-        for (const node of document.querySelectorAll('.mixer-meter[role="meter"]')) {
-          const label = node.getAttribute('aria-label'), peak = Number(node.getAttribute('aria-valuenow'));
-          if (label === '总输出电平') state.masterPeak = Math.max(state.masterPeak, peak);
-          else state.trackPeaks[label] = Math.max(state.trackPeaks[label] ?? 0, peak);
+    // Capture short percussion peaks in the renderer before playback. CDP polling
+    // can miss entire meter updates under Rosetta, even while playback is healthy.
+    observation = await page.locator('.mixer-console').evaluateHandle(mixer => {
+      const peaks = { trackPeaks: {}, masterPeak: 0 };
+      const observer = new MutationObserver(() => {
+        for (const meter of mixer.querySelectorAll('.mixer-meter[role="meter"]')) {
+          const peak = Number(meter.getAttribute('aria-valuenow'));
+          if (meter.closest('.mixer-master')) peaks.masterPeak = Math.max(peaks.masterPeak, peak);
+          else if (meter.closest('.mixer-strip')) {
+            const label = meter.getAttribute('aria-label');
+            peaks.trackPeaks[label] = Math.max(peaks.trackPeaks[label] ?? 0, peak);
+          }
         }
-      };
-      const observer = new MutationObserver(collect);
-      observer.observe(document.querySelector('.mixer-console'), { subtree: true, attributes: true, attributeFilter: ['aria-valuenow'] });
-      window.__previewMeterObserver = observer; collect();
+      });
+      observer.observe(mixer, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-valuenow'] });
+      return { peaks, observer };
     });
-    const loop = await page.locator('button[aria-label="循环播放工程"]').getAttribute('aria-pressed');
-    if (loop !== 'true') await menu('播放', '循环播放工程');
-    report.meterObservation = 'Read-only DOM observer installed before looped playback; no audio arguments or results replaced.';
+    if (await page.getByRole('button', { name: '循环播放工程', exact: true }).getAttribute('aria-pressed') !== 'true') {
+      await menu('播放', '循环播放工程');
+    }
   }
   await menu('播放', '播放 / 暂停');
   if (missing) {
@@ -88,11 +88,12 @@ try {
     await page.waitForFunction(() => document.querySelector('.status-message')?.textContent.includes('实时试听'));
     const deadline = Date.now() + 16000;
     while (Date.now() < deadline) {
-      const observed = await page.evaluate(() => window.__previewMeterObservation);
-      report.trackPeaks = observed.trackPeaks; report.masterPeak = observed.masterPeak;
+      Object.assign(report, await observation.evaluate(({ peaks }) => peaks));
       if (Object.values(report.trackPeaks).filter(value => value > 0).length === 20 && report.masterPeak > 0) break;
       await new Promise(resolve => setTimeout(resolve, 60));
     }
+    await observation.evaluate(({ observer }) => observer.disconnect());
+    await observation.dispose();
     assert.equal(Object.values(report.trackPeaks).filter(value => value > 0).length, 20, 'Every shipped instrument must generate a positive track signal');
     assert(report.masterPeak > 0, 'Actual master output must carry signal');
     report.status = 'passed'; await menu('播放', '播放 / 暂停');

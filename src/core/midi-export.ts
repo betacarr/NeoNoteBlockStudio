@@ -1,5 +1,6 @@
 import { writeMidi, type MidiEvent } from 'midi-file';
 import { base64ToBytes } from './container';
+import { messageCycles } from './expansion';
 import { cloneMidiEvent, isMidiChannelEvent } from './midi-events';
 import { encodeMidiText } from './midi-text';
 import { flattenNotes, renderNoteEvents } from './project';
@@ -7,35 +8,6 @@ import type { Diagnostic, Project } from './types';
 
 type Event = { tick: number; order: number; occurrence?: number; routeSource?: number; event: MidiEvent };
 type Bucket = { source?: number; sort: number; names: string[]; events: Event[]; minimumEnd: number };
-
-/** Actual message occurrences, including a terminal release but not the next loop's start. */
-function messageCycles(tick: number, period: number, offset: number, length: number, endExclusive: boolean) {
-  const local = (cycle: number) => tick + cycle * period - offset;
-  const insideEnd = (cycle: number) => endExclusive ? local(cycle) < length : local(cycle) <= length;
-  const sourceEnd = offset + length;
-  let maximum = Math.max(0, Math.ceil(sourceEnd / period) - 1);
-  let first = Math.max(0, Math.ceil((offset - tick) / period));
-  let last = Math.max(-1, endExclusive ? Math.ceil((sourceEnd - tick) / period) - 1 : Math.floor((sourceEnd - tick) / period));
-  // Schema coordinates are <= 1e12 and period >= 1: quotient rounding is less
-  // than one cycle. Check neighbouring integers against the emitted expression,
-  // rather than letting a large offset or fractional period lose an endpoint.
-  for (let correction = 0; correction < 2; correction++) {
-    if (maximum > 0 && maximum * period >= sourceEnd) maximum--;
-    else if ((maximum + 1) * period < sourceEnd) maximum++;
-    else break;
-  }
-  for (let correction = 0; correction < 2; correction++) {
-    if (first > 0 && local(first - 1) >= 0) first--;
-    else if (local(first) < 0) first++;
-    else break;
-  }
-  for (let correction = 0; correction < 2; correction++) {
-    if (last >= 0 && !insideEnd(last)) last--;
-    else if (insideEnd(last + 1)) last++;
-    else break;
-  }
-  return { first, last: Math.min(last, maximum), maximum };
-}
 
 function encodeTrack(events: Event[], minimumEnd = 0): MidiEvent[] {
   let end = minimumEnd;
@@ -70,6 +42,9 @@ export function exportArchivedMidi(project: Project): { bytes: Uint8Array; diagn
     if ((entry.sourceTrack ?? 0) === 0) global.push(event); else sourceBucket(entry.sourceTrack!).events.push(event);
   }
   global.push({ tick: 0, order: -1e12 + 1, event: { deltaTime: 0, meta: true, type: 'trackName', text: encodeMidiText(project.name) } });
+  for (const item of [...project.markers ?? [], ...(project.sections ?? []).map(s=>({tick:s.start,name:s.name}))]) {
+    global.push({tick:item.tick,order:-1e9,event:{deltaTime:0,meta:true,type:'marker',text:encodeMidiText(item.name)}});
+  }
   for (const tempo of project.tempos) global.push({ tick: tempo.tick, order: -1e11, event: { deltaTime: 0, meta: true, type: 'setTempo', microsecondsPerBeat: Math.max(1, Math.min(0xffffff, Math.round(60000000 / tempo.bpm))) } });
   for (const meter of project.timeSignatures) global.push({ tick: meter.tick, order: -1e10, event: { deltaTime: 0, meta: true, type: 'timeSignature', numerator: meter.numerator, denominator: meter.denominator, metronome: meter.metronome ?? 24, thirtyseconds: meter.thirtyseconds ?? 8 } });
   const notes = flattenNotes(project, true), patterns = new Map(project.patterns.map(pattern => [pattern.id, pattern]));
@@ -140,6 +115,8 @@ export function exportArchivedMidi(project: Project): { bytes: Uint8Array; diagn
     mergedChannels ||= bucket.names.length > 1;
     tracks.push(encodeTrack(events, bucket.minimumEnd));
   }
+  if(project.audio.previewBackend||project.tracks.some(t=>t.monitor))diagnostics.push({severity:'info',code:'midi-monitor',message:'MIDI 保留音乐与来源程序消息。监听音色库及轨道预设保存在 NBSX 中。'});
+  if(project.sections?.length||project.markers?.some(m=>m.color)||project.regions.some(r=>r.name||r.color))diagnostics.push({severity:'info',code:'midi-arrangement',message:'定位标记和区段起点以 MIDI Marker 导出。区段长度、类型、颜色和片段名称保留在 NBSX 中。'});
   if (mergedChannels) diagnostics.push({ severity: 'info', code: 'midi-source-streams', message: '按通道拆分的编辑轨道已合并回来源 MIDI 轨道，以保留同一时刻的消息顺序；各音符的 MIDI 通道仍保持独立。' });
   if (notes.some(note => note.detune !== 0 || note.pan !== 0 || note.height !== 0 || note.instrumentId)) diagnostics.push({ severity: 'warning', code: 'midi-note-properties', message: 'MIDI 保留原始 GM 音色切换与表情消息；编辑器的单音符空间位置、音符盒音色覆盖和微调音高保留在 NBSX 母版中。' });
   if (croppedExpression) diagnostics.push({ severity: 'warning', code: 'midi-expression-cropped', message: '片段范围外的 MIDI 消息不会导出；裁剪可能改变控制器的初始状态，请检查目标 DAW 中的播放效果。' });

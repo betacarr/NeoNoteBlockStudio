@@ -7,6 +7,7 @@ import { createProject, newNote, uid } from '../src/core/project';
 import { createMeterMap, patternTickAt } from '../src/core/meter';
 import { createNoteClipboard, planNotePaste, type NoteClipboard } from '../src/core/note-clipboard';
 import { growEditedPattern } from '../src/core/editor-interaction';
+import { pianoPasteBounds } from '../src/ui/piano-edit-feedback';
 import { openNbsx, saveNbsx } from '../src/core/container';
 import type { Note, Project, Track } from '../src/core/types';
 
@@ -40,7 +41,7 @@ function fixture({ focus = 'piano', locked = false, ids = 'valid', missingTrack 
   const setSelectedNotes = vi.fn((next: Set<string>) => { selection.current = next; }), setMessage = vi.fn();
   const deleteSelection = vi.fn(() => { throw new Error('Note cut must not dispatch region deletion'); });
   const scope = { canCopyNotes, canCutNotes, canPasteNotes, focus, track, pattern, region, project, selected, selectedNotes, clipboard, editNotes, setSelectedNotes, setMessage, deleteSelection,
-    createNoteClipboard, planNotePaste, projectRef, editorDocumentKey: 1, commit, growEditedPattern, setFocus, engine,
+    createNoteClipboard, planNotePaste, pianoPasteBounds, reportPianoEdit: vi.fn(), projectRef, editorDocumentKey: 1, commit, growEditedPattern, setFocus, engine,
     positionRef: { current: 0 }, meterMap: createMeterMap(project), sourceOrigin: 0, preferences: { snap: 16 }, patternTickAt, uid };
   const commands = Function(...Object.keys(scope), `${code}\nreturn { copyNotes, cutNotes, pasteNotes };`)(...Object.values(scope)) as { copyNotes: () => boolean; cutNotes: () => void; pasteNotes: (duplicate?: boolean) => void };
   return { ...commands, get project() { return projectRef.current; }, get pattern() { return projectRef.current.patterns.find(item => item.id === pattern.id)!; }, track, selected, selectedNotes, selection, clipboard, beforeClipboard, beforeProject, editNotes, commit, setFocus, engine, setSelectedNotes, setMessage, deleteSelection };

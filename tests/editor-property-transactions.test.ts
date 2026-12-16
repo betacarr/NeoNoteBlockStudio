@@ -6,7 +6,7 @@ import { createProject, newNote, newTrack, uid } from '../src/core/project';
 import { createMeterMap } from '../src/core/meter';
 import { createTempoMap } from '../src/core/time';
 import { inNoteBlockRange, noteName } from '../src/core/instruments';
-import { gmPercussionName } from '../src/core/gm-percussion';
+import { drumMappingName, gmPercussionName } from '../src/core/gm-percussion';
 import { createNumberInputHarness } from './helpers/commit-number-harness';
 
 type Node = { type: unknown; props: Record<string, any> };
@@ -69,7 +69,7 @@ function drumFixture() {
   const dependencies = { element, React: { Fragment: 'fragment' }, useRef, useState, useMemo: (read: () => unknown) => read(), useLayoutEffect: () => {},
     CommitTextInput: TextField, CommitNumberInput: NumberField, PianoRoll: () => undefined,
     flushActiveTextInput: () => flushText(), flushActiveNumberInput: () => true,
-    createProject, newNote, newTrack, uid, createMeterMap, inNoteBlockRange, noteName, gmPercussionName };
+    createProject, newNote, newTrack, uid, createMeterMap, inNoteBlockRange, noteName, drumMappingName, gmPercussionName, InstrumentBlock: () => undefined };
   const Component = Function(...Object.keys(dependencies), `${source('DrumPresetDialog')}\nreturn DrumPresetDialog;`)(...Object.values(dependencies));
   const onApply = vi.fn(), props = { project, trackId: project.tracks[0].id, onApply, onClose: vi.fn(), onStop: vi.fn(), onAudition: vi.fn() };
   const render = () => { hook = 0; return Component(props); };

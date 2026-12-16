@@ -9,7 +9,7 @@ function fixture(period = 4, length = period, loop = false): Project {
   const project = createProject('Inspector timing fixture');
   project.ppq = 1;
   project.patterns[0].length = period;
-  project.patterns[0].notes = [newNote(.25, 60, .125)];
+  project.patterns[0].notes = [newNote(0, 60, 0)];
   Object.assign(project.regions[0], { length, loop });
   return project;
 }
@@ -102,20 +102,20 @@ describe('inspector time preflight', () => {
     expect(lengthError(project, above)).toMatch(/有限数字/);
     expect(noteError(project, { tick: above })).toMatch(/有限数字/);
     expect(noteError(project, { duration: above })).toMatch(/有限数字/);
-    expect(inspectorBeatTicks(beats - epsilon, ppq)).toBe((beats - epsilon) * ppq);
+    expect(inspectorBeatTicks(beats - epsilon, ppq)).toBe(Math.round((beats - epsilon) * ppq));
   });
 
-  it('keeps ordinary fractional beat multiplication exact without tick rounding', () => {
-    expect(inspectorBeatTicks(.1, 3)).toBe(.30000000000000004);
-    expect(inspectorBeatTicks(.125, 27)).toBe(3.375);
-    expect(inspectorBeatTicks(.000000001, 32767)).toBe(.000032767);
+  it('converts fractional beats to integer MIDI ticks', () => {
+    expect(inspectorBeatTicks(.1, 3)).toBe(0);
+    expect(inspectorBeatTicks(.125, 27)).toBe(3);
+    expect(inspectorBeatTicks(.000000001, 32767)).toBe(0);
     expect(inspectorBeatTicks(0, 21)).toBe(0);
-    expect(inspectorBeatTicks(-0, 21)).toBe(-0);
+    expect(inspectorBeatTicks(-0, 21)).toBe(0);
   });
 
-  it('allows fractional MIDI timing, zero duration and the full legal duration limit without growth', () => {
+  it('allows integer MIDI timing, zero duration and the full legal duration limit without growth', () => {
     const project = fixture(1, 4, true); project.ppq = 137;
-    expect(noteError(project, { tick: .9375, duration: 0 })).toBeUndefined();
+    expect(noteError(project, { tick: 0, duration: 0 })).toBeUndefined();
     expect(noteError(project, { duration: MAX_PROJECT_TICK })).toBeUndefined();
     expect(project.patterns[0].length).toBe(1);
     expect(project.regions[0].length).toBe(4);
@@ -139,7 +139,7 @@ describe('inspector time preflight', () => {
     expect(noteTimingError(project, project.regions[0].id, new Set(), { tick: NaN })).toBeUndefined();
     expect(noteTimingError(project, project.regions[0].id, new Set(['stale-note']), { duration: Infinity })).toBeUndefined();
     expect(noteError(project, {})).toBeUndefined();
-    expect(noteError(project, { tick: .25, duration: .125 })).toBeUndefined();
+    expect(noteError(project, { tick: 0, duration: 0 })).toBeUndefined();
     expect(noteTimingError(project, 'missing-region', selected(project), { tick: 2 })).toMatch(/找不到/);
     project.tracks[0].locked = true;
     expect(noteError(project, { tick: 2 })).toMatch(/锁定/);
@@ -164,16 +164,16 @@ describe('inspector time preflight', () => {
   it('does not grow for duration-only edits or unrelated legacy notes outside the source', () => {
     const project = fixture();
     project.patterns[0].notes.push(newNote(MAX_PROJECT_TICK, 70));
-    expect(noteError(project, { duration: 5.25 })).toBeUndefined();
-    expect(noteError(project, { tick: .75 })).toBeUndefined();
+    expect(noteError(project, { duration: 5 })).toBeUndefined();
+    expect(noteError(project, { tick: 1 })).toBeUndefined();
     const farID = new Set([project.patterns[0].notes[1].id]);
     expect(noteTimingError(project, project.regions[0].id, farID, { tick: MAX_PROJECT_TICK, duration: 0 })).toBeUndefined();
     expect(project.patterns[0].length).toBe(4);
   });
 
-  it('keeps an in-period fractional start in its existing loop, and permits explicit outside-source growth', () => {
+  it('rejects an explicit fractional tick and permits deliberate outside-source growth', () => {
     const project = fixture(1, 2e6 + 1, true);
-    expect(noteError(project, { tick: .9375 })).toMatch(/200 万/); // Still period 1, not rounded to 4.
+    expect(noteError(project, { tick: .9375 })).toMatch(/整数/);
     expect(noteError(project, { duration: 12 })).toMatch(/200 万/);
     expect(noteError(project, { tick: 1 })).toBeUndefined(); // Deliberate move grows the source to 4, reducing occurrences.
     expect(project.patterns[0].length).toBe(1);
@@ -182,19 +182,19 @@ describe('inspector time preflight', () => {
 
   it('checks the candidate onset and each other reference to the edited source', () => {
     const project = fixture(2, 4e6, true);
-    project.patterns[0].notes[0].tick = 1.75;
+    project.patterns[0].notes[0].tick = 1;
     project.regions.push({ ...project.regions[0], id: 'other-copy', length: 1 });
-    expect(expansionError(project)).toBeUndefined(); // The short copy excludes 1.75.
-    expect(noteError(project, { tick: .25 })).toMatch(/200 万/); // It now includes the same changed note.
+    expect(expansionError(project)).toBeUndefined(); // The short copy excludes tick 1.
+    expect(noteError(project, { tick: 0 })).toMatch(/200 万/); // It now includes the same changed note.
     expect(noteError(project, { tick: 2 })).toBeUndefined(); // Both references use the newly grown source period.
   });
 
   it('counts cropped non-loop notes by the half-open playback border', () => {
     const project = fixture(4, 1); project.regions[0].offset = 1;
-    project.patterns[0].notes = [newNote(.999, 60), newNote(1, 61), newNote(2, 62)];
+    project.patterns[0].notes = [newNote(0, 60), newNote(1, 61), newNote(2, 62)];
     // Replication exposes an off-by-one count without allocating expanded notes.
     project.regions = Array.from({ length: 100000 }, (_, index) => ({ ...project.regions[0], id: `copy-${index}` }));
-    project.patterns[0].notes.push(...Array.from({ length: 19 }, (_, index) => newNote(1.5, 63 + index)));
+    project.patterns[0].notes.push(...Array.from({ length: 19 }, (_, index) => newNote(1, 63 + index)));
     expect(expansionError(project)).toBeUndefined(); // 20 in-window starts * 100000 regions.
     expect(noteTimingError(project, project.regions[0].id, new Set([project.patterns[0].notes[0].id]), { tick: 1 })).toMatch(/200 万/);
   });
@@ -206,16 +206,16 @@ describe('inspector time preflight', () => {
     project.provenance = { kind: 'midi', filename: 'Source.mid', metadata: { arbitrary: ['kept', 1.25] } };
     project.patterns[0].notes[0].midiSource = { onOrder: 7, offOrder: 8, releaseVelocity: 87, offSourceTrack: 2 };
     project.patterns[0].notes[0].instrumentId = 'bass';
-    project.patterns[0].midiEvents = [{ id: 'retained-controller', tick: 1.25, order: 9, sourceTrack: 2, event: { deltaTime: 0, type: 'controller', channel: 2, controllerType: 64, value: 127 } }];
+    project.patterns[0].midiEvents = [{ id: 'retained-controller', tick: 1, order: 9, sourceTrack: 2, event: { deltaTime: 0, type: 'controller', channel: 2, controllerType: 64, value: 127 } }];
     const before = structuredClone(project);
     freezeTree(project);
-    expect(noteError(project, { tick: .9375, duration: 0 })).toBeUndefined();
+    expect(noteError(project, { tick: 0, duration: 0 })).toBeUndefined();
     expect(noteError(project, { tick: MAX_PROJECT_TICK })).toMatch(/小节进位/);
-    expect(lengthError(project, 1.125)).toBeUndefined();
+    expect(lengthError(project, 1.125)).toMatch(/整数/);
     expect(project).toEqual(before);
     const edited = structuredClone(project);
-    Object.assign(edited.patterns[0].notes[0], { tick: .9375, duration: 0 });
-    edited.regions[0].length = 1.125;
+    Object.assign(edited.patterns[0].notes[0], { tick: 0, duration: 0 });
+    edited.regions[0].length = 2;
     expect(() => validateProject(edited)).not.toThrow();
     const reopened = openNbsx(saveNbsx(edited));
     expect(reopened).toEqual({ ...edited, modifiedAt: reopened.modifiedAt });

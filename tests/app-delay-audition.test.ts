@@ -57,12 +57,12 @@ function fixture(backend: 'native' | 'web' = 'native', ppq = 480, noteLength = 1
   const commit = (_label: string, change: (project: Project) => void) => { projectRef.current = produce(projectRef.current, draft => { change(draft); }); };
   function functions(editorDocumentKey = 1, playbackMode: PlaybackMode = backend === 'native' ? 'native-compare' : 'realtime'): AppFunctions {
     const midiDown = { current: (_key: string, _pitch: number, _velocity: number) => {} };
-    const scope = { sampleReplacement: { scope: 'track', instrumentId: track.instrumentId, trackId: track.id, noteIds: [] }, sampleReplacing: false, modalRef: { current: 'sample-replace' }, inspectSampleReplacement, applySampleReplacement, AudioContext: class { async decodeAudioData() { return {}; } async close() {} }, setSampleReplacing: vi.fn(), setModal: vi.fn(), setSampleReplacement: vi.fn(), setSelectedNotes: vi.fn(), track, pattern, region, sourceOrigin: patternOrigin(region, pattern), positionRef, projectRef, library, engine,
+    const scope = { hubVisible: { current: false }, sampleReplacement: { scope: 'track', instrumentId: track.instrumentId, trackId: track.id, noteIds: [] }, sampleReplacing: false, modalRef: { current: 'sample-replace' }, inspectSampleReplacement, applySampleReplacement, AudioContext: class { async decodeAudioData() { return {}; } async close() {} }, setSampleReplacing: vi.fn(), setModal: vi.fn(), setSampleReplacement: vi.fn(), setSelectedNotes: vi.fn(), track, pattern, region, sourceOrigin: patternOrigin(region, pattern), positionRef, projectRef, library, engine,
       createAuditionProject, previewBackendForProject, preferences: { noteLength, snap: 0 }, stopEpoch: { current: 0 }, auditionCache,
       playbackMode, editorDocumentKey, window: { desktop: { renderNative, openFile } }, setMessage, firstNote: pattern.notes[0],
       ensurePreviewSamples: vi.fn(async () => 20),
       instrument: project.instruments.find(item => item.id === track.instrumentId), uid, commit, bytesToBase64,
-      midiDown, keysHeld, beginRecordedPress, recordingRef, newNote, setHasHeldRecording: vi.fn() };
+      multi: undefined, midiDown, keysHeld, beginRecordedPress, recordingRef, newNote, setHasHeldRecording: vi.fn() };
     return Function(...Object.keys(scope), `${code}\nreturn {audition,locateSample,midiDown:midiDown.current};`)(...Object.values(scope)) as AppFunctions;
   }
   return { project, projectRef, track, pattern, region, positionRef, keysHeld, auditionCache, previews, engine, renderNative, openFile, setMessage, functions };

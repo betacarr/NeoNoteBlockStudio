@@ -1,3 +1,4 @@
+import { canvasTokens } from './canvas-tokens';
 import type { Note } from '../core/types';
 
 export const NOTE_DELETION_DURATION = 160;
@@ -9,7 +10,7 @@ export interface DeletionGhostFrame extends DeletedNoteGhost { progress: number;
 export function deletionFeedbackCandidates(notes: readonly Note[], selected: ReadonlySet<string>, color: string): { note: Note; color: string }[] {
   const output: { note: Note; color: string }[] = [];
   for (const note of notes) if (selected.has(note.id)) {
-    output.push({ note, color: '#e3f5eb' });
+    output.push({ note, color: canvasTokens().accent });
     if (output.length === NOTE_DELETION_LIMIT) return output;
   }
   for (const note of notes) if (!selected.has(note.id)) {

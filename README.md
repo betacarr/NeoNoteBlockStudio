@@ -21,6 +21,7 @@
   <a href="#formats">格式支持</a> ·
   <a href="#getting-started">快速开始</a> ·
   <a href="#documentation">使用文档</a> ·
+  <a href="docs/agent-api.md">Agent 接入与音源</a> ·
   <a href="CHANGELOG.md">变更日志</a> ·
   <a href="https://github.com/betacarr/NeoNoteBlockStudio/issues">问题反馈</a>
 </p>
@@ -30,7 +31,7 @@
 **NeoNBS** 是独立开发的桌面音符盒编辑器，以 MIDI 导入为主要工作流，支持 Note Block Studio 的 NBS 文件互通。原生 **`.nbsx`** 工程保存片段、混音、Delay 和来源信息，让编曲过程保持可编辑。
 
 > [!NOTE]
-> **0.1.60 提供 Windows x64 与 macOS Apple Silicon 版本；本次不提供 Intel Mac 包，Linux 未测试。** 下载页列明已发布的安装包；内置 20 种默认音色，无需安装游戏即可试听。
+> **Windows x64 与 macOS 双架构使用统一版本。** 下载页列明已发布的安装包；内置 20 种默认音色，无需安装游戏即可试听。
 
 <a id="features"></a>
 
@@ -43,7 +44,10 @@
 | 工作区 | 当前能力 |
 | --- | --- |
 | **编曲与片段** | 可调整面板尺寸，独立复制片段、裁剪、拆分与循环；支持跨工程片段剪贴板和轨道整理。 |
-| **钢琴卷帘** | 独立横向／纵向缩放，框选、移动、时值、力度、声像与单音符音色覆盖；默认 FL 操作预设，空格优先控制播放。 |
+| **速度与节拍** | [智能测速](docs/smart-tempo.md)可在导入音频时检测 BPM 和首拍。节拍器可独立开关。 |
+| **和弦轨** | 在编曲区显示全局和弦轨，编辑和弦标记，在全局和弦轨和片段之间同步标记。 |
+| **音频片段** | [音频片段编辑](docs/arrangement-audio.md)支持移动、裁剪、在播放头拆分和导出 WAV。[分轨与分析](docs/audio-task-dialogs.md)使用可选的本地音频组件。 |
+| **钢琴卷帘** | [多片段复制、力度与摇摆量化](docs/roll-editing.md)，独立横向／纵向缩放，框选、移动、时值、力度、声像与单音符音色覆盖；默认 FL 操作预设，空格优先控制播放。 |
 | **实时混音** | 编辑默认边改边听，显示分轨与总输出电平；轨道按乐器筛选，并与混音器对应高亮。 |
 | **Delay 回声** | 按轨道派生真实音符事件，保留源 MIDI；支持时值关联 ADSR、自由尾音、固定衰减及相对原声像的左右交替，回声可写入 NBS。 |
 | **音色库** | 内置原创方块图标，按音符盒垫块识别乐器；轨道默认音色与单音符覆盖分别设置。 |
@@ -83,14 +87,15 @@
 
 | 下载 | 适合谁 |
 | --- | --- |
-| **[Windows x64 安装版](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.60/NeoNBS-0.1.60-x64-setup.exe)** | 推荐。按向导安装，通过开始菜单打开 NeoNBS，可关联 NBSX 工程。 |
-| [Windows x64 便携版](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.60/NeoNBS-0.1.60-x64-portable.exe) | 直接启动，适合不需要安装向导的场景。 |
-| [macOS Apple Silicon DMG](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.60/NeoNBS-0.1.60-mac-arm64.dmg) | M 系列 Mac，macOS 13+。 |
-| [SHA-256 校验值](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.1.60/SHA256SUMS.txt) | 核对下载文件。 |
+| **[Windows x64 安装版](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/NeoNBS-0.2.0-x64-setup.exe)** | 推荐。按向导安装，通过开始菜单打开 NeoNBS，可关联 NBSX 工程。 |
+| [Windows x64 便携版](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/NeoNBS-0.2.0-x64-portable.exe) | 直接启动，适合不需要安装向导的场景。 |
+| [macOS Apple Silicon DMG](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/NeoNBS-0.2.0-mac-arm64.dmg) | M 系列 Mac，macOS 13+。 |
+| [macOS Intel DMG](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/NeoNBS-0.2.0-mac-x64.dmg) | Intel Mac，macOS 13+。 |
+| [SHA-256 校验值](https://github.com/betacarr/NeoNoteBlockStudio/releases/download/v0.2.0/SHA256SUMS.txt) | 核对下载文件。 |
 
 下载安装版后运行向导，启动 NeoNBS；默认音色加载后即可导入 MIDI 并播放。需要核对特定游戏版本时，再到「设置 → 声音与资源」选择自己的 Minecraft 实例。具体步骤见 [图文上手](docs/quick-start.md)。
 
-普通启动、默认试听和 Web WAV 导出无需 Minecraft、Node.js 或 Java；原生声音校对另需匹配的本机游戏资源，部分版本还需 Java 运行环境。当前安装包未做数字签名。本次 macOS 提供 Apple Silicon 的 DMG／ZIP，安装与签名情况见 [macOS 说明](docs/macos.md)。
+普通启动、默认试听和 Web WAV 导出无需 Minecraft、Node.js 或 Java；原生声音校对另需匹配的本机游戏资源，部分版本还需 Java 运行环境。当前安装包未做数字签名。macOS 提供两种架构的 DMG／ZIP，安装与签名情况见 [macOS 说明](docs/macos.md)。
 
 <details>
 <summary><strong>从源码开发、验证与打包（可选）</strong></summary>
@@ -116,7 +121,7 @@ npm run dev
 | `npm run test:mac` | 在 Mac 上验收系统菜单、Command 编辑、窗口重开及保存退出。 |
 | `npm run audit:publication` | 检查 Git 暂存文件、版本信息与提交身份。 |
 
-发布检查使用 Git 暂存区中的内容，提交前请先暂存计划发布的文件。它不能代替人工素材审阅。线上自动检查尚未启用，可参考 [配置模板](docs/ci-template.yml)。
+发布检查使用 Git 暂存区中的内容，提交前请先暂存计划发布的文件。它不能代替人工素材审阅。分支和 PR 的 [源码检查工作流](.github/workflows/source-checks.yml) 包含发布审查、测试和构建。按改动选择本地检查见 [开发者验证入口](docs/verification.md#开发者验证入口)。
 
 </details>
 

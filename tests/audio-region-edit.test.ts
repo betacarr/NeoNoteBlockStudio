@@ -4,6 +4,7 @@ import { audioClipWithRange, audioSourceDuration, planAudioSplit, planAudioTrim,
 import { regionChords } from '../src/core/chord-track';
 import { openNbsx, saveNbsx } from '../src/core/container';
 import { createProject, newTrack } from '../src/core/project';
+import { ProjectSession } from '../src/core/session/session';
 import { createTempoMap } from '../src/core/time';
 import type { AudioClip } from '../src/core/types';
 
@@ -73,5 +74,22 @@ describe('non-destructive audio region editing', () => {
     expect(planAudioSplit(project, new Set([clip.id]), clip.start).ok).toBe(false);
     track.locked = true;
     expect(planAudioSplit(project, new Set([clip.id]), 1440)).toMatchObject({ ok: false, reason: expect.stringContaining('锁定') });
+  });
+
+  it('clamps a start trim at an integer tick within the source range', () => {
+    const { project, clip, timing } = fixture();
+    clip.offsetSeconds = .101;
+    const range = planAudioTrim(clip, timing, 'start', 0, audioSourceDuration(project, clip))!;
+    expect(range.start).toBe(384);
+    expect(range.offsetSeconds).toBeCloseTo(.001, 9);
+    expect(audioClipEnd(project, audioClipWithRange(clip, range))).toBe(audioClipEnd(project, clip));
+  });
+
+  it('preserves source-relative chords when the Agent trims an analyzed clip', () => {
+    const { project } = fixture(), session = new ProjectSession(project);
+    session.execute('audioClip.trim', { clipId: 'clip', offsetSeconds: 2.5, durationSeconds: 1.5, start: 1440 }, {
+      origin: 'agent', sessionId: session.sessionId, baseRevision: session.revision, label: 'trim',
+    });
+    expect(regionChords(session.project.audioClips![0])).toEqual([{ id: 'g', name: 'G', start: 0, end: 1.5, confidence: .7 }]);
   });
 });

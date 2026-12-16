@@ -1,0 +1,11 @@
+# Arrangement acceptance contract
+
+Run **`node scripts/smoke-arrangement-acceptance.mjs`** after a local renderer and Electron build, on both Windows and macOS. The tests open only temporary synthetic NBSX projects in isolated Electron profiles. Destroy fixture windows on cleanup before closing the app.
+
+1. **Row model:** folder headers have no playable track ID and share y coordinates with read-only timeline folder lanes; child rows are indented with no guide lines. Collapsed folders hide every child. MIDI clips cannot be created, imported or pasted into a folder lane. Dragging a region to a folder must be rejected. Folder summaries must honor actual source offset/loop and horizontal clipping; no notes or IDs are synthesized or stored.
+2. **Passive scroll:** with Track 0 still active and a 48-track arrangement scrolled deep, compare before and after real pointer sorting of an ordinary track, child or entire group. Cancel must leave order intact; wheel scrolling before cancellation must preserve its final position. Explicit navigation to another active track still reveals it.
+3. **Fold scroll and motion:** at a deep middle folder, collapsing/expanding keeps vertical scroll, group header y and horizontal scroll within 1px. At bottom accept only `min(oldTop,newMax)`. Preview lane and header are never misaligned once settled. The two sides animate equivalent transforms/fades, respect reduced motion and cancel old row animations on quick reversal.
+4. **Clip regression:** existing multi-region piano roll timing, clipboard/partial edits, locks and persistence remain intact; UI-only IDs not persisted. Arrangement marquee stays alive on zero, one and 32 tracks, with chord/reference/stem track rows and edge autoscroll.
+
+5. **Accidental deletion fences:** select a child clip, collapse and focus its folder, then Backspace must not delete it. Select-all from a visible track excludes every folded, filtered or locked clip; deletion/unwind must preserve every hidden clip. Modifier-deselected headers and M/S/Lock buttons cannot trigger unrelated track or clip deletion.
+6. **Group drag with a folder present:** shift-select two ordinary MIDI clips and drag horizontally. With no folder, expanded folder and collapsed folder, the same snapped delta applies to both real track IDs. A pointer over a read-only folder lane must reject the drop.

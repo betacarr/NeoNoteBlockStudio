@@ -32,7 +32,13 @@ function playbackFixture(project = fixture()) {
   const engine = engineFixture(project), context = { currentTime: 0 } as AudioContext, scheduled: Scheduled[] = [];
   engine.context = context;
   vi.spyOn(engine, 'ensure').mockResolvedValue(context); vi.spyOn(engine, 'loadReference').mockResolvedValue(undefined);
-  const boundary = engine as unknown as { schedule: (context: BaseAudioContext, project: Project, note: FlatNote, when: number) => void };
+  const boundary = engine as unknown as {
+    schedule: (context: BaseAudioContext, project: Project, note: FlatNote, when: number) => void;
+    prepareLiveVoice: (note: FlatNote) => (when: number) => void;
+  };
+  // Startup voices are prepared before the clock is anchored. Record them
+  // only when the engine actually submits the start, like later occurrences.
+  vi.spyOn(boundary, 'prepareLiveVoice').mockImplementation(note => when => { scheduled.push({ context, note, when }); });
   vi.spyOn(boundary, 'schedule').mockImplementation((context, _project, note, when) => { scheduled.push({ context, note, when }); });
   const advanceTo = (seconds: number) => { Object.assign(context, { currentTime: seconds }); vi.advanceTimersByTime(25); };
   const runTo = (seconds: number) => { for (let frame = 1; frame <= Math.round(seconds * 20); frame++) advanceTo(frame / 20); };
@@ -42,6 +48,30 @@ const closeArray = (actual: number[], expected: number[]) => { expect(actual).to
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('Delay playback events and unchanged musical period', () => {
+  it('suppresses an explicitly muted onset and its wet taps in native requests, without touching its unison', async () => {
+    const p=fixture(), dry=p.patterns[0].notes[0];
+    p.patterns[0].notes=[{...dry,muted:true},{...dry,id:'unison',velocity:.4}];
+    const req=await engineFixture(p).nativeRequest(p);
+    closeArray(req.events.map(e=>e.time),[.1,.85,1.6,2.35]);
+    closeArray(req.events.map(e=>e.gain),[.4,.12,.06,.03]);
+  });
+  it('omits a muted region and all of its taps from native renders but keeps its next use', async () => {
+    const p=fixture();
+    p.regions.push({...p.regions[0],id:'second',start:100});
+    p.regions[0].muted=true;
+    const req=await engineFixture(p).nativeRequest(p);
+    closeArray(req.events.map(e=>e.time),[1.1,1.85,2.6,3.35]);
+    closeArray(req.events.map(e=>e.gain),[.8,.24,.12,.06]);
+  });
+  it('keeps wet stereo independent without changing native onset or gain when the source and note are panned', async () => {
+    const p = fixture();
+    p.patterns[0].notes[0].pan=.125; p.tracks[0].pan=.125;
+    p.tracks[0].delay!.panAmount=.5; p.tracks[0].delay!.panMode='center-right';
+    const req = await engineFixture(p).nativeRequest(p);
+    expect(req.events.map(e=>e.x)).toEqual([.5,0,1,-1]);
+    closeArray(req.events.map(e=>e.time),[.1,.85,1.6,2.35]);
+    closeArray(req.events.map(e=>e.gain),[.8,.24,.12,.06]);
+  });
   it('passes literal alternating positions through nativeRequest and the actual Web panner schedule', async () => {
     const project = fixture(); project.patterns[0].notes[0].pan = .125; project.patterns[0].notes[0].height = .75;
     project.tracks[0].pan = .125; project.tracks[0].delay!.panAmount = .5;
@@ -203,5 +233,29 @@ describe('Delay playback events and unchanged musical period', () => {
     const engine = engineFixture(project), offline = vi.fn(); vi.stubGlobal('OfflineAudioContext', offline);
     await expect(engine.nativeRequest(project)).rejects.toThrow('30 分钟'); await expect(engine.renderWeb(project)).rejects.toThrow('30 分钟');
     expect(offline).not.toHaveBeenCalled();
+  });
+
+  it('enqueues a long WAV in successive render windows at the original note times', async () => {
+    const project = fixture();
+    delete project.tracks[0].delay;
+    const ticks = Array.from({ length: 320 }, (_, i) => Math.floor(i / 4) * 10);
+    project.patterns[0].notes = ticks.map(tick => newNote(tick, 66));
+    project.patterns[0].length = project.regions[0].length = ticks.at(-1)! + 10;
+    const engine = engineFixture(project), scheduled: number[] = [], batchEnds: number[] = [];
+    let clock = 0, nextPause: (() => void) | undefined;
+    vi.spyOn(engine as unknown as { schedule: (ctx: BaseAudioContext, p: Project, n: FlatNote, at: number) => void }, 'schedule')
+      .mockImplementation((_ctx, _p, _n, at) => { expect(at).toBeGreaterThanOrEqual(clock); scheduled.push(at); });
+    vi.stubGlobal('OfflineAudioContext', class {
+      suspend(at: number) {
+        expect(at).toBeGreaterThan(clock);
+        return new Promise<void>(resolve => { nextPause = () => { clock = at; resolve(); }; });
+      }
+      resume() { batchEnds.push(scheduled.length); nextPause?.(); nextPause = undefined; }
+      startRendering() { this.resume(); return { sampleRate: 48000, getChannelData: () => new Float32Array(1) }; }
+    });
+    await engine.renderWeb(project);
+    expect(batchEnds.length).toBeGreaterThan(1);
+    expect(batchEnds[0]).toBeLessThan(ticks.length);
+    closeArray(scheduled, ticks.map(tick => tick / 100));
   });
 });

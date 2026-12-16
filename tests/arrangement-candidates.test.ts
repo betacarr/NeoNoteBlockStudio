@@ -1,3 +1,8 @@
+import { arrangementTrackVisibility } from '../src/core/arrangement-track-visibility';
+import { folderMidiGeometry, FOLDER_MIDI_PITCH_BANDS } from '../src/ui/folder-midi-summary';
+import { TrackHeaderWheel } from '../src/ui/track-header-wheel';
+import { arrangementMoveSources, SIBLING_TRACKS_ONLY, arrangementGroupMembers, arrangementTrackStep, canArrangeGroup, visibleArrangementTracks } from '../src/core/arrangement-track-groups';
+import { canvasTokens } from '../src/ui/canvas-tokens';
 import { ARRANGEMENT_AUDIO_FORMAT_LABEL, audioTrackChildren, audioTrackParents } from '../src/core/audio-clips';
 import { regionChords } from '../src/core/chord-track';
 import { readFileSync } from 'node:fs';
@@ -7,7 +12,7 @@ import { createProject, newNote } from '../src/core/project';
 import { createMeterMap } from '../src/core/meter';
 import { playbackEndTick } from '../src/core/reference';
 import { filterTracks } from '../src/core/track-filter';
-import { inspectTrackDelete } from '../src/core/track-management';
+import { inspectTrackDelete, trackDeleteScope } from '../src/core/track-management';
 import type { Project } from '../src/core/types';
 import { ArrangementNoteCache } from '../src/ui/arrangement-note-cache';
 import { regionPreviewGeometry } from '../src/ui/arrangement-preview';
@@ -61,7 +66,11 @@ function arrangementFixture(project = arrangementProject(), initialProps: Partia
   };
   const observers = new Set<ResizeObserverStub>();
   const frames = new Map<number, FrameRequestCallback>(); let frameId = 0, time = 0;
-  const view = { devicePixelRatio: 1, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  const keys = new EventTarget();
+  // Multiple simultaneous window listeners own distinct gestures. Dispatch
+  // through active listeners in registration order; honor cleanup as well.
+  const view = { devicePixelRatio: 1, addEventListener: keys.addEventListener.bind(keys),
+    removeEventListener: keys.removeEventListener.bind(keys), dispatchEvent: keys.dispatchEvent.bind(keys),
     requestAnimationFrame: vi.fn((callback: FrameRequestCallback) => { const id = ++frameId; frames.set(id, callback); return id; }),
     cancelAnimationFrame: vi.fn((id: number) => { frames.delete(id); }) };
   let scrollElement: any;
@@ -84,7 +93,7 @@ function arrangementFixture(project = arrangementProject(), initialProps: Partia
     const result = regionPreviewGeometry(...args); geometryCalls.push({ pattern: args[0] as Project['patterns'][number], index: args[3], result }); return result;
   };
   const decoration = () => null;
-  const dependencies = { useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderArrangementElement: element, ArrangementNoteCache: ObservedCache,
+  const dependencies = { TrackHeaderWheel, arrangementMoveSources, SIBLING_TRACKS_ONLY, arrangementTrackVisibility, folderMidiGeometry, FOLDER_MIDI_PITCH_BANDS, arrangementGroupMembers, arrangementTrackStep, canArrangeGroup, visibleArrangementTracks, canvasTokens, trackDeleteScope, useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderArrangementElement: element, ArrangementNoteCache: ObservedCache,
     useChordGroupGesture: () => ({}),
     playbackEndTick, filterTracks, inspectTrackDelete, ARRANGEMENT_AUDIO_FORMAT_LABEL, audioTrackChildren, audioTrackParents, regionChords, regionPreviewGeometry: measuredGeometry, regionDragPreview, arrangementTrackAt, ArrangementGroupGesture, captureEditorPointer, startHorizontalEdgeScroll, startVerticalEdgeScroll, ResizeObserver: ResizeObserverStub,
     window: view, LockSimple: decoration, Plus: decoration, InstrumentBlock: decoration, ReferenceHeader: decoration, ReferenceLane: decoration,
@@ -166,9 +175,13 @@ describe('Arrangement cycle range and drop routing callbacks', () => {
     const ruler = () => state.elements().find(item => item.props.className === 'arrangement-ruler')!;
     const event = (x: number) => ({ button: 0, pointerId: 7, clientX: x, clientY: 5, currentTarget: ruler().dom, preventDefault: vi.fn() });
     ruler().props.onPointerDown(event(96)); ruler().props.onPointerMove(event(384)); state.render();
-    const keydown = state.view.addEventListener.mock.calls.find((args: any[]) => args[0] === 'keydown')?.[1];
-    keydown({ key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn() }); state.render();
-    expect(state.elements().some(item => item.props['data-testid'] === 'arrangement-cycle-range')).toBe(false); expect(change).not.toHaveBeenCalled();
+    const escape = () => Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
+    expect(ruler().dom.hasPointerCapture(7)).toBe(true);
+    expect(state.elements().some(item => item.props['data-testid'] === 'arrangement-cycle-range')).toBe(true);
+    expect(state.view.dispatchEvent(escape())).toBe(false); state.render();
+    expect(state.elements().some(item => item.props['data-testid'] === 'arrangement-cycle-range')).toBe(false);
+    expect(ruler().dom.hasPointerCapture(7)).toBe(false);
+    expect(state.view.dispatchEvent(escape())).toBe(true); expect(change).not.toHaveBeenCalled();
     ruler().props.onPointerDown(event(96)); state.update({ gestureOwner: {}, getGestureOwner: () => ({}) }); ruler().props.onPointerUp(event(384));
     expect(change).not.toHaveBeenCalled(); expect(state.frames.size).toBe(0);
   });
@@ -181,10 +194,27 @@ describe('Arrangement cycle range and drop routing callbacks', () => {
     expect(state.props().onSeek).toHaveBeenCalledWith(480); expect(change).not.toHaveBeenCalled();
   });
 
+  // A folder row may carry a track id for navigation. Do not let mocks
+  // report every target as a folder just because they also match a lane.
+  const fileTarget = (trackId: string, folder = false) => ({
+    closest: (selector: string) => selector === '[data-folder-row]' ? (folder ? {} : null) :
+      selector === '[data-track-id]' ? { getAttribute: (key: string) => key === 'data-track-id' ? trackId : null } : null,
+  });
+  it('refuses files over folder rows before resolving a track id on that row', () => {
+    const drop = vi.fn(), audio = vi.fn(), state = arrangementFixture(arrangementProject(), { onFilesDrop: drop, onAudioDrop: audio });
+    const node = state.elements().find(item => item.props.className === 'arrangement')!;
+    const event = { clientX: 96, target: fileTarget('audio-target', true), preventDefault: vi.fn(), stopPropagation: vi.fn(),
+      dataTransfer: { types: ['Files'], files: [{ name: 'source.wav' }], dropEffect: 'copy' } };
+    node.props.onDragOver(event); expect(event.dataTransfer.dropEffect).toBe('none');
+    node.props.onDrop(event);
+    expect(event.preventDefault).toHaveBeenCalledTimes(2); expect(event.stopPropagation).toHaveBeenCalledTimes(2);
+    expect(drop).not.toHaveBeenCalled(); expect(audio).not.toHaveBeenCalled();
+  });
+
   it('forwards MIDI and audio files through the shared typed drop entry without consuming them as audio', () => {
     const drop = vi.fn(), audio = vi.fn(), state = arrangementFixture(arrangementProject(), { onFilesDrop: drop, onAudioDrop: audio });
     const node = state.elements().find(item => item.props.className === 'arrangement')!, files = [{ name: 'song.mid' }, { name: 'source.wav' }];
-    const event = { clientX: 96, dataTransfer: { files }, preventDefault: vi.fn(), stopPropagation: vi.fn(), target: { closest: () => ({ getAttribute: () => 'audio-target' }) } };
+    const event = { clientX: 96, dataTransfer: { files }, preventDefault: vi.fn(), stopPropagation: vi.fn(), target: fileTarget('audio-target') };
     node.props.onDrop(event);
     expect(drop).toHaveBeenCalledExactlyOnceWith(files, 480, 'audio-target'); expect(audio).not.toHaveBeenCalled(); expect(event.stopPropagation).toHaveBeenCalledOnce();
   });
@@ -195,12 +225,31 @@ describe('Arrangement cycle range and drop routing callbacks', () => {
     const midi = [{ name: 'song.mid' }], event = { clientX: -100, target: { closest: () => null }, dataTransfer: { files: midi }, preventDefault: vi.fn(), stopPropagation: vi.fn() };
     node.props.onDrop(event); expect(drop).toHaveBeenCalledExactlyOnceWith(midi, 960, undefined);
     const audio = [{ name: 'recording.wav' }];
-    node.props.onDrop({ ...event, target: { closest: () => ({ getAttribute: () => 'audio-target' }) }, dataTransfer: { files: audio } });
+    node.props.onDrop({ ...event, target: fileTarget('audio-target'), dataTransfer: { files: audio } });
     expect(drop).toHaveBeenLastCalledWith(audio, 960, 'audio-target'); expect(message).not.toHaveBeenCalled();
   });
 });
 
 describe('Arrangement actual thumbnail components and current-source cache (no physical input)', () => {
+  it('prepaints in the scroll direction and reuses bounded tiles between boundaries', () => {
+    const project = arrangementProject();
+    project.regions = [{ ...project.regions[0], length: 960000, loop: true }];
+    const state = arrangementFixture(project);
+    const offsets = () => state.elements().filter(node => node.props.className === 'region-notes').map(node => node.props.style.left);
+    expect(offsets()).toEqual([0, 900]);
+    state.scroll(100);
+    expect(offsets()).toEqual([0, 900, 1800]);
+    const draws = state.geometryCalls.length;
+    state.scroll(200);
+    state.resizeCanvases();
+    expect(state.geometryCalls).toHaveLength(draws);
+    state.scroll(5000);
+    expect(offsets()).toEqual([4500, 5400, 6300]);
+    state.scroll(3400);
+    expect(offsets()).toEqual([1800, 2700, 3600, 4500]);
+    expect(state.createdIndexes).toHaveLength(1);
+  });
+
   it('shares one lazy source index between two visible copies and redraws without rebuilding for scroll, zoom or resize', () => {
     const state = arrangementFixture(), initial = state.createdIndexes[0].index;
     expect(state.createdIndexes).toHaveLength(1); expect(state.activeCanvasObservers()).toBe(2);
@@ -267,7 +316,7 @@ describe('Arrangement actual thumbnail components and current-source cache (no p
     expect(text(headers[0])).toContain('Lookup Harp'); expect(text(headers[1])).toContain('Lookup Bass');
     state.update({ selectedTrack: trackB.id, project: { ...project, patterns: [patternC, patternA, { ...patternB, name: 'Renamed B' }] } });
     expect(order()).toEqual([[trackA.id, 'a-first', 'pattern-c', 'Pattern C'], [trackA.id, 'a-second', 'pattern-b', 'Renamed B'], ['track-b', 'b-first', 'pattern-b', 'Renamed B'], ['track-b', 'b-second', 'pattern-a', 'Pattern A']]);
-    expect(state.elements().filter(node => node.props['data-testid'] === 'track-header').map(node => node.props.className)).toEqual(['track-header ', 'track-header active']);
+    expect(state.elements().filter(node => node.props['data-testid'] === 'track-header').map(node => node.props.className.trim().split(/\s+/))).toEqual([['track-header'], ['track-header','active']]);
     expect(project.regions).toEqual(original); expect(state.props().onRegionChange).not.toHaveBeenCalled();
   });
 
@@ -333,11 +382,62 @@ describe('Arrangement instrument view filter and local selection visibility (ine
   it('reveals the selected destination again when opening a mixer shrinks the arrangement viewport', () => {
     const state = arrangementFixture(manyTracks(4)); state.update({ selectedTrack: 'track-2' });
     expect(state.scrollElement().scrollTop).toBe(0);
-    state.scroll(120); state.resizeViewport(100);
+    state.scroll(120); state.update({ showMixer: true }); state.resizeViewport(100);
     expect(state.scrollElement().scrollTop).toBe(82); expect(state.scrollElement().scrollLeft).toBe(120);
     expect(state.elements().find(node => node.props.className === 'track-header-list')!.dom.scrollTop).toBe(82);
     expect(state.props().onRegionChange).not.toHaveBeenCalled();
     const writes = state.verticalWrites.length; state.render(); expect(state.verticalWrites.length).toBe(writes);
+  });
+
+  it('only anchors a fully visible row on mixer opening, never an unrelated resize or explicit scroll', () => {
+    const state = arrangementFixture(manyTracks(18));
+    state.update({ selectedTrack:'track-2' });
+    state.resizeViewport(100);
+    expect(state.scrollElement().scrollTop).toBe(0);
+    state.resizeViewport(230);
+    state.scroll(120,400);
+    state.update({ showMixer:true }); state.resizeViewport(100);
+    expect(state.scrollElement().scrollTop).toBe(400);
+    state.update({ showMixer:false }); state.resizeViewport(230);
+    expect(state.scrollElement().scrollTop).toBe(400);
+    state.scroll(120,146); // Selected track starts behind the frozen ruler.
+    state.update({ showMixer:true }); state.resizeViewport(100);
+    expect(state.scrollElement().scrollTop).toBe(146);
+    state.update({ showMixer:false }); state.resizeViewport(230);
+    state.scroll(120,0);
+    state.update({ showMixer:true }); state.frame(); state.frame();
+    state.resizeViewport(100);
+    expect(state.scrollElement().scrollTop).toBe(0);
+    expect(state.scrollElement().scrollLeft).toBe(120);
+  });
+
+  it('does not chase a partially visible last row or an already fitting row when a mixer opens', () => {
+    for (const i of [0,3]) {
+      const state = arrangementFixture(manyTracks(18));
+      state.update({ selectedTrack:'track-'+i });
+      state.scroll(120,0); // row 3 ends at 234, four pixels beyond the initial 230px
+      const writes = state.verticalWrites.length;
+      state.update({ showMixer:true });
+      state.resizeViewport(100);
+      expect(state.scrollElement().scrollTop).toBe(0);
+      expect(state.verticalWrites).toHaveLength(writes);
+    }
+  });
+
+  it('cancels a pending mixer reveal when the user scrolls, tracks move, or a folder changes', () => {
+    for (const action of ['scroll', 'move', 'folder']) {
+      const project = manyTracks(18);
+      const state = arrangementFixture(project);
+      state.update({ selectedTrack:'track-2' });
+      state.update({ showMixer:true });
+      if (action === 'scroll') state.scroll(120,30);
+      if (action === 'move') state.update({ project:{...project,tracks:[...project.tracks].reverse()} });
+      if (action === 'folder') state.update({ project:{...project,arrangementTrackGroups:[
+        {id:'G',name:'Folder',trackIds:['track-4','track-5'],collapsed:true},
+      ]}});
+      state.resizeViewport(100);
+      expect(state.scrollElement().scrollTop).toBe(action === 'scroll' ? 30 : 0);
+    }
   });
 
   it('passes filtered rows/reference height to a cross-track preview while reusing the real shared source index', () => {
@@ -390,9 +490,14 @@ describe('Arrangement instrument view filter and local selection visibility (ine
     expect(state.elements().find(node => node.props.className === 'arrangement-content')!.props.style.height).toBe(78);
     expect(textContent(state.elements().find(node => node.props.role === 'status'))).toBe('没有使用所选音色的轨道');
     expect(state.props().onTrack).not.toHaveBeenCalled(); expect(state.props().onCreateRegion).not.toHaveBeenCalled();
+    expect(state.elements().some(node => node.props['data-testid'] === 'audio-drop-zone')).toBe(false);
     const empty = { ...project, tracks: [], regions: [] };
     state.update({ project: empty, instrumentFilter: '' });
-    expect(textContent(state.elements().find(node => node.props.role === 'status'))).toBe('尚无轨道，请添加轨道');
+    const hint = state.elements().find(node => node.props.role === 'status');
+    expect(hint?.props['data-testid']).toBe('audio-drop-zone');
+    expect(textContent(hint)).toContain('新建轨道');
+    state.update({ project: { ...project, regions: [] } });
+    expect(state.elements().some(node => node.props['data-testid'] === 'audio-drop-zone')).toBe(false);
   });
 
   it('scrolls a selected visible lane into view without moving horizontally or invoking document scrolling', () => {
@@ -408,6 +513,49 @@ describe('Arrangement instrument view filter and local selection visibility (ine
     state.update({ selectedTrack: 'track-8' }); expect(state.verticalWrites).toHaveLength(writes);
     state.update({ selectedTrack: 'track-0' }); expect(state.scrollElement().scrollTop).toBe(0); expect(state.scrollElement().scrollLeft).toBe(120);
   });
+
+  it.each([{ title: '静音', field: 'muted' }, { title: '独奏', field: 'solo' }] as const)(
+    'preserves vertical scrolling when toggling $title on a track below the selected lane', ({ title, field }) => {
+      const project = manyTracks();
+      const targetIndex = project.tracks.length - 1, target = project.tracks[targetIndex];
+      const state = arrangementFixture(project);
+      const changeTrack = vi.fn<ArrangementProps['onTrackChange']>((id, patch) => {
+        const current = state.props().project;
+        state.update({ project: { ...current, tracks: current.tracks.map(track => track.id === id ? { ...track, ...patch } : track) } });
+      });
+      state.update({ onTrackChange: changeTrack });
+      state.scroll(120, 316);
+      const control = () => state.elements().filter(node => node.props.title === title)[targetIndex];
+      const writes = state.verticalWrites.length;
+
+      control().props.onClick({ stopPropagation: vi.fn() });
+
+      expect(changeTrack).toHaveBeenCalledExactlyOnceWith(target.id, { [field]: true });
+      expect(control().props['aria-pressed']).toBe(true);
+      expect(state.props().selectedTrack).toBe(project.tracks[0].id);
+      expect(state.props().onTrack).not.toHaveBeenCalled();
+      expect(state.verticalWrites).toHaveLength(writes);
+      expect(state.scrollElement().scrollTop).toBe(316);
+      expect(state.elements().find(node => node.props.className === 'track-header-list')!.dom.scrollTop).toBe(316);
+      expect(state.regions().find(row => row.track.id === target.id)!.visibleLane).toBe(true);
+
+      const current = state.props().project;
+      state.update({ project: { ...current, tracks: [current.tracks[0], ...current.tracks.slice(1).reverse()] } });
+      // Reordering other lanes must not navigate to the previous selection
+      // at the very top. Explicit destination selection still must reveal it.
+      expect(state.props().selectedTrack).toBe(project.tracks[0].id);
+      expect(state.verticalWrites).toHaveLength(writes);
+      expect(state.scrollElement().scrollTop).toBe(316);
+      expect(state.elements().find(node => node.props.className === 'track-header-list')!.dom.scrollTop).toBe(316);
+      expect(state.scrollElement().scrollLeft).toBe(120);
+      state.update({ selectedTrack: target.id });
+      expect(state.scrollElement().scrollTop).toBe(52);
+      state.update({ selectedTrack: project.tracks[0].id });
+      expect(state.scrollElement().scrollTop).toBe(0);
+      expect(state.elements().find(node => node.props.className === 'track-header-list')!.dom.scrollTop).toBe(0);
+      expect(state.scrollElement().scrollLeft).toBe(120);
+    },
+  );
 
   it('uses filtered row positions plus reference/ruler heights rather than original track indices', () => {
     const project = manyTracks(); project.assets.push({ id: 'reference', name: 'Guide', mime: 'audio/wav' }); project.reference = { assetId: 'reference', startTick: 0, gain: 1 };

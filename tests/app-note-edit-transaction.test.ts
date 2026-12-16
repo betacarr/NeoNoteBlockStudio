@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -39,7 +40,7 @@ const code = transformSync([
   section('  function undo()', '\n  function copyNotes('),
 ].join('\n'), { loader: 'ts', target: 'es2022' }).code;
 const contextCode = transformSync(section('  const numberGeneration =', '\n  const liveNumberContext ='), { loader: 'ts', target: 'es2022' }).code;
-const evaluateContext = Function('project', 'numberEditOwner', 'region', 'pattern', 'selectedNotes', 'editorDocumentKey', contextCode + '\nreturn {numberGeneration,numberContext};');
+const evaluateContext = Function('useMemo', 'project', 'numberEditOwner', 'region', 'pattern', 'selectedNotes', 'editorDocumentKey', contextCode + '\nreturn {numberGeneration,numberContext};');
 type API = {
   commit: (label: string, change: (project: Project) => void, preserveNumberDraft?: boolean) => void;
   editNotes: (label: string, change: (notes: Note[]) => Note[], context?: unknown) => boolean;
@@ -74,7 +75,7 @@ function fixture(setup: (project: Project) => void = () => {}) {
   const stop = vi.fn(), finishHeld = { current: vi.fn() }, generationBefore = numberEditOwner.current;
   function render(): API {
     const project = projectRef.current, resolved = resolveEditorSelection(project, { trackId: state.selectedTrack, regionId: state.selectedRegion, noteIds: [...state.selectedNotes], focus: state.focus });
-    const { pattern, region, track } = resolved, context = evaluateContext(project, numberEditOwner, region, pattern, state.selectedNotes, 4); liveNumberContext.current = context.numberContext;
+    const { pattern, region, track } = resolved, context = evaluateContext((create:()=>unknown)=>create(), project, numberEditOwner, region, pattern, state.selectedNotes, 4); liveNumberContext.current = context.numberContext;
     const scope = { ...noteOnlyAppHarnessBoundaries(), project, projectRef, numberEditOwner, savedSnapshot, ...resolved, ...context, liveNumberContext, selectedNotes: state.selectedNotes, selectedRegionsRef, focus: state.focus,
       preferences: { snap: 16 }, meterMap: createMeterMap(project), sourceOrigin: region && pattern ? patternOrigin(region, pattern) : 0,
       produce, applyNoteEdit, changeSelectedNotes, changeNoteVelocities, notesUnchanged, growEditedPattern, moveSelectedNotes, canEditSelectedNotes, noteTimingError, inspectorBeatTicks,
@@ -83,7 +84,7 @@ function fixture(setup: (project: Project) => void = () => {}) {
       playbackMode: 'realtime', finishHeld, stop, portable: false, library: undefined, flattenNotes, bytesToBase64,
       finishNumberDraft: () => true, previewRecordingProject, recordingProjectsEqual, keysHeld: { current: new Map() }, engine: { position: () => undefined }, editorDocumentKey: 4, saveNbsx,
       filePath: undefined, setFilePath: vi.fn(), setRecovery: vi.fn(), window: { desktop: { saveFile, clearRecovery } }, localStorage: { removeItem: vi.fn() }, download: vi.fn() };
-    return Function(...Object.keys(scope), code + '\nreturn {commit,editNotes,updateNotes,commitNoteNumber,moveNoteSelection,nudgeNoteSelection,quantizeNoteSelection,undo,redo,save};')(...Object.values(scope)) as API;
+    return appCallback(scope, code + '\nreturn {commit,editNotes,updateNotes,commitNoteNumber,moveNoteSelection,nudgeNoteSelection,quantizeNoteSelection,undo,redo,save};') as API;
   }
   const first = render();
   return { initial, before, projectRef, numberEditOwner, generationBefore, history, future, futureBefore, savedSnapshot, state, selectedRegionsRef, selection, selectionBefore, setMessage, setProject, setDirty, setRevision, first, render, files,

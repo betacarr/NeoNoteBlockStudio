@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import { desktop,makeProject,mod,note } from './core-edit-harness.mjs';
+
+const p=makeProject(24);
+p.arrangementTrackGroups=[{id:'group',name:'Hidden',trackIds:['t16','t17'],collapsed:true}];
+for (const i of [16,17]) {p.tracks[i].locked=true;p.tracks[i].muted=true;}
+p.patterns[0].notes=[note('lead',960,60)];
+p.patterns[1].notes=[note('reply',960,63)];
+Object.assign(p.regions[16],{start:480,offset:120,length:3360});
+const msg=(tick,event)=>({tick,id:'cc'+tick,order:tick,event:{channel:13,deltaTime:0,...event}});
+const cc=(tick,controllerType,value)=>msg(tick,{type:'controller',controllerType,value});
+p.patterns[16].midiEvents=[cc(0,7,36),msg(480,{type:'programChange',programNumber:7}),
+  cc(600,64,127),cc(790,64,0),msg(700,{type:'pitchBend',value:-320}),
+  ...Array.from({length:1500},(_,i)=>cc(1000+i,11,30+i%70))];
+p.patterns[17].midiEvents=[msg(840,{type:'programChange',programNumber:44})];
+const strip=({modifiedAt,...rest})=>rest;
+await desktop(p,async({page,key,snapshot,settle,exportFile,reopen,windowSize})=>{
+  const dialog=()=>page.getByRole('dialog',{name:'音符事件表'});
+  const click=async name=>{await dialog().getByRole('button',{name,exact:true}).click();await settle();};
+  const list=()=>dialog().getByRole('listbox',{name:'已保存的 MIDI 消息'});
+  const input=name=>dialog().getByLabel(name,{exact:true});
+  const rows=()=>list().getByRole('option');
+  const before=(await snapshot()).parsed,wire=await exportFile('mid');
+  const rev=()=>page.locator('.studio').getAttribute('data-revision');
+  const first=await rev();
+  const choose=async(i,modifiers=[])=>page.locator('[data-testid=region][data-region-id=r'+i+']').click({modifiers,position:{x:18,y:18}});
+  await choose(0);await choose(1,[mod]);await key(mod+'+Enter');
+  await page.locator('.piano-viewport canvas').focus();await windowSize(1050,720);
+  await page.getByRole('menuitem',{name:'视图',exact:true}).click();
+  await page.getByRole('menuitem',{name:'音符事件表…',exact:true}).click();await settle();
+  await click('全选结果');await click('同通道消息…');
+  assert.match(await dialog().innerText(),/2 个输出通道 · 1506 条源消息 · 1504 条需保护/);
+  assert.ok(await rows().count()<=17);await list().focus();await key('End');
+  assert.equal(await rows().last().getAttribute('aria-posinset'),'1506');
+  assert.match(await dialog().innerText(),/裁剪区外/);
+  await input('消息种类').selectOption('pedal');await settle();assert.equal(await rows().count(),2);
+  assert.match(await dialog().innerText(),/CC64 延音踏板 · 127/);
+  await input('消息种类').selectOption('bend');await settle();assert.equal(await rows().count(),1);
+  assert.match(await dialog().innerText(),/弯音 · -320/);
+  await input('输出通道').selectOption('1');await settle();assert.equal(await rows().count(),0);
+  await input('消息种类').selectOption('program');await settle();assert.equal(await rows().count(),1);
+  assert.match(await dialog().innerText(),/Program Change · 44/);
+  const checkbox=await input('只看需保护消息').boundingBox();
+  assert.ok(checkbox && checkbox.width>=12 && checkbox.width<=20 && checkbox.height<=20);
+  await input('只看需保护消息').check();await settle();assert.equal(await rows().count(),0);
+  await click('返回事件表');
+  await dialog().locator('.event-row').nth(1).click();await click('时间微调…');
+  await input('起音 tick').fill('-240');await settle();await dialog().getByRole('alert').waitFor();
+  assert.match(await dialog().getByRole('alert').innerText(),/Voice 17.*通道 2.*Program Change.*44.*tick 840/);
+  await click('查看同通道消息…');assert.equal(await rows().count(),1);
+  assert.match(await dialog().innerText(),/核对起点 tick 720.*1 条需保护/);
+  assert.ok(await dialog().evaluate(el=>[el,...el.querySelectorAll('button,.modal-body,.event-tools,.event-cols')].every(x=>x.scrollWidth<=x.clientWidth+1)));
+  if(process.env.NEONBS_CCS_QA)await dialog().screenshot({path:process.env.NEONBS_CCS_QA});
+  await click('返回时间微调');assert.equal(await input('起音 tick').inputValue(),'-240');
+  assert.ok(await dialog().getByRole('button',{name:'应用时间'}).isDisabled());
+  await click('返回事件表');assert.match(await dialog().innerText(),/已选 1/);
+  await key('Escape');await settle();assert.equal(await rev(),first);
+  const saved=await snapshot();assert.deepEqual(strip(saved.parsed),strip(before));
+  page=await reopen(saved.file);assert.deepEqual(strip((await snapshot()).parsed),strip(before));
+  assert.deepEqual((await exportFile('mid')).wireTracks,wire.wireTracks);
+  console.log('PASS 24-track / 1506-message read-only list; typed filters, virtual rows, cropped CC; recheck at shifted start, preserved draft, zero writes, all MIDI and NBSX data unchanged');
+});

@@ -52,21 +52,21 @@ describe('stable recording identity and snapshot', () => {
     expect(recordingProjectsEqual(first.project, second.project)).toBe(false);
   });
 
-  it('retains a one-tick loop period for two valid fractional onsets near its end', () => {
+  it('retains a one-tick loop period and wraps both notes at the rounded boundary', () => {
     const project = fixture(); project.ppq = 1;
     project.patterns[0].length = 1; project.regions[0].loop = true; project.regions[0].length = 4;
     const position = { tick: .9375, linearTick: .9375, seconds: .46875 };
     const first = beginRecordedPress(project, project.regions[0], 64, .7, 0, position, true, 64, 16, 4)!;
     const second = beginRecordedPress(project, project.regions[0], 67, .8, 0, position, true, 64, 16, 4)!;
     const firstFinish = finishRecordedPress(project, first, position, 4)!;
-    expect(firstFinish.note).toMatchObject({ id: first.noteId, tick: .9375, duration: 1 });
+    expect(firstFinish.note).toMatchObject({ id: first.noteId, tick: 0, duration: 1 });
     const one = previewRecordingProject(project, [first], position, 4);
     expect(one.project.patterns[0].length).toBe(1); expect(one.project.regions[0].length).toBe(4);
-    expect(finishRecordedPress(one.project, second, position, 4)?.note).toMatchObject({ id: second.noteId, tick: .9375, duration: 1 });
+    expect(finishRecordedPress(one.project, second, position, 4)?.note).toMatchObject({ id: second.noteId, tick: 0, duration: 1 });
     const both = previewRecordingProject(project, [first, second], position, 4);
     const sequential = previewRecordingProject(one.project, [second], position, 4);
     expect(both.noteCount).toBe(2); expect(sequential.noteCount).toBe(1);
-    expect(both.project.patterns[0].notes.slice(-2).map(note => [note.id, note.tick])).toEqual([[first.noteId, .9375], [second.noteId, .9375]]);
+    expect(both.project.patterns[0].notes.slice(-2).map(note => [note.id, note.tick])).toEqual([[first.noteId, 0], [second.noteId, 0]]);
     expect(both.project.patterns[0].length).toBe(1); expect(both.project.regions[0].length).toBe(4);
     expect(recordingProjectsEqual(both.project, sequential.project)).toBe(true);
     expect(() => validateProject(both.project)).not.toThrow();

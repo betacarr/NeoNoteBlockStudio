@@ -1,0 +1,16 @@
+.source-edit { display:grid; gap:11px; color:var(--fg-secondary); font-size:12px; font-variant-numeric:tabular-nums; }
+.source-edit p { font-size:12px; color:var(--fg-secondary); line-height:1.6; margin:0; }
+.source-edit p[role="alert"] { color:var(--state-warning); }
+.source-edit section {
+  display:grid; gap:8px; padding:13px; background:var(--bg-well);
+  border-radius:var(--radius-card); border:1px solid var(--border-subtle);
+}
+.source-edit section b { font-weight:550; font-size:13px; color:var(--fg-primary); }
+.source-edit section p { font-size:11px; }
+.source-edit section > div {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px;
+  border-top:1px solid var(--border-subtle); padding-top:7px;
+}
+.source-edit section span:first-child {
+  color:var(--fg-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}

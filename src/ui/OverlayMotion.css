@@ -1,0 +1,163 @@
+.modal-backdrop:has(> .modal) {
+  z-index: 1100;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .menu-items[data-menu-enter], [data-glass-surface="menu"] {
+    animation: menu-enter 100ms ease-out;
+  }
+
+  .modal-backdrop > .modal {
+    animation: dialog-enter 150ms ease-out;
+  }
+}
+
+@keyframes menu-enter {
+  from { opacity: 0; translate: 0 -3px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes dialog-enter {
+  from { opacity: 0; translate: 0 6px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+:is(.studio.workstation, body) :is(
+  .menu-items, [data-glass-surface], .actions-list, .modal, .glass-tooltip,
+  .agent-activity-panel[data-layout="floating"], .agent-layout-picker, .agent-activity-options,
+  .audio-assist-dialog, .drum-preset-dialog, .agent-game-ruler-tooltip, .audio-source-target
+) {
+  background: var(--glass-float);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(var(--glass-blur-float));
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 12px 32px color-mix(in srgb, var(--bg-canvas) 64%, transparent);
+}
+
+.studio.workstation :is(.modal, .audio-assist-dialog, .drum-preset-dialog),
+body .agent-activity-panel[data-layout="floating"] {
+  border-radius: var(--radius-island);
+}
+
+/* Keep the nested piano-roll menu anchored to the viewport coordinates it receives. */
+.studio.workstation .drum-preset-backdrop > .drum-preset-dialog {
+  position: relative;
+  isolation: isolate;
+  backdrop-filter: none;
+}
+
+.studio.workstation .drum-preset-dialog:not(.liquid-glass-surface)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  backdrop-filter: blur(var(--glass-blur-float));
+}
+
+:is(.studio.workstation :is(.menu-items, [data-glass-surface="menu"], .actions-list, .command-palette),
+  .agent-activity-panel :is(.agent-layout-picker, .agent-activity-options)) {
+  border-radius: var(--radius-card);
+  padding: 4px;
+  gap: 0;
+}
+
+.studio.workstation :is(.menu-items, [data-glass-surface="menu"], .actions-list, .command-palette) button {
+  height: 27px;
+  min-height: 27px;
+  padding: 0 9px;
+  border-radius: var(--radius-control);
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--fg-primary);
+}
+
+.studio.workstation .menu-items button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  font-size: 12px;
+}
+
+.studio.workstation .menu-items .menu-separator {
+  margin-block: 3px;
+  background: var(--border-subtle);
+}
+
+.studio.workstation :is(.menu-items, [data-glass-surface="menu"], .actions-list, .command-palette) button:enabled:is(:hover, :focus-visible) {
+  color: var(--accent);
+  background: var(--glass-control-hover);
+}
+
+.studio.workstation :is(.menu-items, [data-glass-surface="menu"], .actions-list, .command-palette) button:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.studio.workstation .modal:has(.command-palette) {
+  position: relative;
+}
+
+.studio.workstation .modal:has(.command-palette) > header {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.studio.workstation .modal:has(.command-palette) > header h2 {
+  display: none;
+}
+
+.studio.workstation .command-palette > input {
+  height: 27px;
+  margin-right: 33px;
+  padding-block: 0;
+}
+
+.studio.workstation :is(.modal-backdrop, .audio-assist-backdrop, .drum-preset-backdrop) {
+  background: color-mix(in srgb, var(--bg-canvas) 54%, transparent);
+  backdrop-filter: none;
+}
+
+@supports (corner-shape: squircle) {
+  :is(.studio-topbar, .library, .inspector, .arrangement-panel, .piano-panel, .status-bar,
+    .mixer-console, .mixer-strip, .mixer-master, .menu-items, .actions-list, [data-glass-surface], .command-palette,
+    .modal, .audio-assist-dialog, .drum-preset-dialog, .glass-tooltip, .agent-activity-panel, .agent-activity-options,
+    .agent-layout-picker, .instrument-item, .track-header, .inspector-section, .project-hub, .agent-activity-record,
+    .agent-activity-record-icon, .agent-activity-notice, .agent-activity-section pre, .agent-activity-confirm,
+    .liquid-glass-backdrop, [class*="-card"], .appearance-choice, .agent-game-ruler-tooltip, .audio-source-target,
+    .aa-stem, .effect-fold, .pitch-summary, .hub-list li, fieldset) {
+    corner-shape: squircle;
+  }
+
+  :is(.studio-topbar, .arrangement-panel, .piano-panel, .drum-preset-dialog, .liquid-glass-backdrop)::before,
+  :is(.menu-items, [data-glass-surface="menu"], .actions-list, .command-palette, .agent-layout-picker, .agent-activity-options) button {
+    corner-shape: squircle;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  body :is(.studio-topbar, .library, .inspector, .status-bar, .mixer-console, .menu-items, [data-glass-surface],
+    .modal, .actions-list, .glass-tooltip, .agent-activity-panel, .agent-layout-picker, .agent-activity-options,
+    .audio-assist-dialog, .drum-preset-dialog, .agent-game-ruler-tooltip, .audio-source-target),
+  .studio.workstation :is(.studio-topbar, .arrangement-panel, .piano-panel)::before {
+    backdrop-filter: none !important;
+    background: var(--bg-well) !important;
+    border-color: var(--border-subtle) !important;
+    box-shadow: none !important;
+  }
+
+  .studio.workstation .drum-preset-dialog::before,
+  .liquid-glass-backdrop {
+    display: none !important;
+  }
+}

@@ -53,13 +53,31 @@ try {
     const window = BrowserWindow.getAllWindows()[0];
     window.setContentSize(1050, 720); window.hide();
   });
-  const projectName = page.getByRole('textbox', { name: '工程名称' });
-  await projectName.waitFor();
-  await page.getByRole('menuitem', { name: '文件', exact: true }).click();
-  await page.getByRole('menuitem', { name: /^新建工程/ }).click();
+  await page.getByRole('button', { name: '新建工程', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('input[aria-label="工程名称"]').value === '未命名工程');
   assert.equal(await page.locator('.lcd').getByRole('combobox').count(), 0);
   const bpm = page.getByRole('spinbutton', { name: '当前位置速度 BPM' });
+  const metronome = page.getByRole('button', { name: '节拍器', exact: true });
+  await metronome.click();
+  assert.equal(await metronome.getAttribute('aria-pressed'), 'true');
+  await metronome.click();
+  assert.equal(await metronome.getAttribute('aria-pressed'), 'false');
+  const chords = page.getByRole('button', { name: '和弦轨', exact: true });
+  await chords.click();
+  await page.locator('[data-chord-track]').waitFor();
+  await page.getByRole('button', { name: '在播放头添加和弦' }).click();
+  const undo = async () => {
+    await page.getByRole('menuitem', { name: '编辑', exact: true }).click();
+    await page.getByRole('menuitem', { name: /^撤销/ }).click();
+  };
+  const symbol = page.locator('.chord-track-symbol');
+  await symbol.dblclick();
+  const chordDialog = page.getByRole('dialog').filter({ has: page.getByLabel('和弦 1', { exact: true }) });
+  await chordDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await undo();
+  await symbol.waitFor({ state: 'detached' });
+  await chords.click();
+  await page.locator('[data-chord-track]').waitFor({ state: 'detached' });
   const drop = async (file, name) => {
     const lane = await page.locator('.arrangement-lane').first().boundingBox();
     const cdp = await page.context().newCDPSession(page);
@@ -105,7 +123,7 @@ try {
   await menu.getByRole('menuitem', { name: '将检测曲速减半', exact: true }).click();
   assert(Math.abs(bpmIn(await overlap.getAttribute('title')) - checkedBpm / 2) < .011);
   assert.equal(Number(await bpm.inputValue()), adopted);
-  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await undo();
   await overlap.evaluate(node => node.dispatchEvent(new MouseEvent('contextmenu', {
     bubbles: true, cancelable: true, clientX: innerWidth - 2, clientY: innerHeight - 2, button: 2,
   })));
@@ -116,12 +134,34 @@ try {
     JSON.stringify({ bounds, viewport }));
   await page.screenshot({ path: path.join(root, 'context-menu.png') });
   await menu.getByRole('menuitem', { name: '应用曲速并对齐', exact: true }).click();
-  if (Number(await bpm.inputValue()) === adopted) await page.getByRole('button', { name: '下一小节', exact: true }).click();
+  if (Number(await bpm.inputValue()) === adopted) {
+    await page.getByRole('menuitem', { name: '播放', exact: true }).click();
+    await page.getByRole('menuitem', { name: '下一小节', exact: true }).click();
+  }
   assert(Math.abs(Number(await bpm.inputValue()) - 137) < .6);
-  await page.getByRole('button', { name: '撤销', exact: true }).click();
+  await undo();
   assert.equal(Number(await bpm.inputValue()), adopted);
+  // Exercise the visible edge handle, then verify split and undo on the same clip.
+  const edge = overlap.locator('[data-audio-trim="start"]');
+  await edge.scrollIntoViewIfNeeded();
+  const handle = await edge.boundingBox();
+  await page.mouse.move(handle.x + 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 39, handle.y + handle.height / 2, { steps: 5 });
+  await page.mouse.up();
+  assert(Number(await overlap.getAttribute('data-offset-seconds')) > 0);
+  await undo();
+  assert.equal(Number(await overlap.getAttribute('data-offset-seconds')), 0);
+  const ruler = await page.locator('.arrangement-ruler').boundingBox();
+  const region = await overlap.boundingBox();
+  await page.mouse.click(region.x + Math.min(region.width / 2, 65), ruler.y + ruler.height - 4);
+  await overlap.click({ button: 'right', position: { x: 15, y: 12 } });
+  await menu.getByRole('menuitem', { name: '在播放头拆分片段', exact: true }).click();
+  assert.equal(await page.locator('[data-audio-clip-id]').count(), 3);
+  await undo();
+  assert.equal(await page.locator('[data-audio-clip-id]').count(), 2);
   assert.deepEqual(errors, []);
-  console.log(`Smart Tempo: adopted in empty project, protected overlapping audio, preserved pickup, context command and undo verified. ${root}`);
+  console.log(`Verified metronome, chord track, Smart Tempo, pickup, overlap protection, trim, split and undo. ${root}`);
 } finally {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach(window => window.destroy())).catch(() => {});
   await app.close();

@@ -6,10 +6,5 @@ export const LIQUID_GLASS_AVAILABLE = true;
 export const INTERNAL_LIQUID_GLASS = false;
 
 export function availableAppearance(value: unknown, enabled: boolean = LIQUID_GLASS_AVAILABLE): Preferences['appearance'] {
-  return enabled && (value === 'liquid-glass' || value === 'native-glass') ? value : 'classic';
-}
-
-/** Keep the saved choice portable; unsupported desktops render the Web variant. */
-export function displayedAppearance(value: Preferences['appearance'], supportsNative: boolean): Preferences['appearance'] {
-  return value === 'native-glass' && !supportsNative ? 'liquid-glass' : value;
+  return enabled && value === 'liquid-glass' ? 'liquid-glass' : 'classic';
 }

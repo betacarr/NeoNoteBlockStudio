@@ -1,4 +1,4 @@
-import { assertNotes, resourceIndex, assertInstrument, assetBytes, sameInstrument, sameAsset, sizeBudget, NBSX_SAVE_TIMESTAMP } from './clipboard-resources';
+import { assertNotes, resourceIndex, assertInstrument, assetBytes, sameInstrument, sameAsset, sizeBudget, NBSX_SAVE_TIMESTAMP, rescaleTick } from './clipboard-resources';
 import { uid, validateProject } from './project';
 import type { Asset, Diagnostic, Instrument, Note, Project } from './types';
 
@@ -6,6 +6,8 @@ export interface NoteClipboard {
   ppq: number;
   sourceProjectId: string;
   sourceTrackId: string;
+  /** Multi-roll only: one original MIDI routing owner per projected attack. */
+  sourceTrackIds?: string[];
   documentKey: number;
   notes: Note[];
   instruments: Instrument[];
@@ -35,9 +37,13 @@ function assertBudget(project: Project, notes: readonly Note[], instruments: rea
   budget.finish();
 }
 
-export function createNoteClipboard(project: Project, notes: readonly Note[], sourceTrackId: string, documentKey: number): NoteClipboard {
+export function createNoteClipboard(project: Project, notes: readonly Note[], sourceTrackId: string, documentKey: number, sourceTrackIds?: readonly string[]): NoteClipboard {
   validateProject(project); assertNotes(notes);
   if (!documentKeyValid(documentKey) || !identifier(project.id) || !project.tracks.some(track => track.id === sourceTrackId)) throw new Error('剪贴板来源轨道或文档无效。');
+  if (sourceTrackIds) {
+    const tracks = new Set(project.tracks.map(t => t.id));
+    if (sourceTrackIds.length !== notes.length || !sourceTrackIds.every(id => tracks.has(id))) throw new Error('音符来源轨道与选区不匹配。');
+  }
   const instruments = resourceIndex(project.instruments), assets = resourceIndex(project.assets);
   const neededInstruments = new Map<string, Instrument>(), neededAssets = new Map<string, Asset>();
   for (const note of notes) {
@@ -52,6 +58,7 @@ export function createNoteClipboard(project: Project, notes: readonly Note[], so
     }
   }
   const clipboard: NoteClipboard = { ppq: project.ppq, sourceProjectId: project.id, sourceTrackId, documentKey,
+    ...(sourceTrackIds ? { sourceTrackIds: [...sourceTrackIds] } : {}),
     notes: structuredClone([...notes]), instruments: structuredClone([...neededInstruments.values()]), assets: structuredClone([...neededAssets.values()]) };
   const budget = sizeBudget();
   budget.addJson({ ...clipboard, notes: [], instruments: [], assets: [] });
@@ -67,6 +74,8 @@ export function planNotePaste(targetProject: Project, clipboard: NoteClipboard, 
   if (!track || track.locked || !finite(targetTick, 0, MAX_TICK) || !documentKeyValid(documentKey)) throw new Error('粘贴目标轨道、文档或时间位置无效。');
   if (!clipboard || !finite(clipboard.ppq, 1, 32767) || !Number.isInteger(clipboard.ppq) || !identifier(clipboard.sourceProjectId)
     || !identifier(clipboard.sourceTrackId) || !documentKeyValid(clipboard.documentKey) || !Array.isArray(clipboard.notes)) throw new Error('音符剪贴板来源信息无效。');
+  if (clipboard.sourceTrackIds !== undefined && (!Array.isArray(clipboard.sourceTrackIds)
+    || clipboard.sourceTrackIds.length !== clipboard.notes.length || !clipboard.sourceTrackIds.every(identifier))) throw new Error('音符剪贴板的来源轨道无效。');
   let total = clipboard.notes.length;
   for (const pattern of targetProject.patterns) total += pattern.notes.length;
   if (total > MAX_NOTES) throw new Error('粘贴后工程音符超过 200 万个。');
@@ -112,10 +121,14 @@ export function planNotePaste(targetProject: Project, clipboard: NoteClipboard, 
   const ratio = targetProject.ppq / clipboard.ppq;
   let firstTick = Infinity;
   for (const note of clipboard.notes) firstTick = Math.min(firstTick, note.tick);
-  const preserveRoute = clipboard.sourceProjectId === targetProject.id && clipboard.documentKey === documentKey && clipboard.sourceTrackId === targetTrackId;
+  const sameDocument = clipboard.sourceProjectId === targetProject.id && clipboard.documentKey === documentKey;
   let resetRoutes = 0;
-  const notes = clipboard.notes.map(note => {
-    const tick = targetTick + (note.tick - firstTick) * ratio, duration = note.duration * ratio;
+  const notes = clipboard.notes.map((note, index) => {
+    const preserveRoute = sameDocument && (clipboard.sourceTrackIds?.[index] ?? clipboard.sourceTrackId) === targetTrackId;
+    const relative = note.tick - firstTick;
+    const onset = rescaleTick(relative, clipboard.ppq, targetProject.ppq);
+    const tick = Math.round(targetTick) + onset;
+    const duration = rescaleTick(relative + note.duration, clipboard.ppq, targetProject.ppq) - onset;
     // Editing grows a pattern through onset + 1; the saved pattern length must
     // remain within the same schema bound even for zero-duration notes.
     if (!finite(tick, 0, MAX_TICK - 1) || !finite(duration, 0, MAX_TICK)) throw new Error('粘贴换算后的音符时间或时值超过工程范围。');

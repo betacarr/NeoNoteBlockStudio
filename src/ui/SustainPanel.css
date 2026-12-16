@@ -1,0 +1,4 @@
+.shape-ends.sustain-rows { max-height: 184px; overflow: auto; min-width: 0; }
+.shape-ends.sustain-rows > div { grid-template-columns: minmax(0,1fr) 38px minmax(0,1.55fr); }
+.sustain-rows span { min-width: 0; overflow-wrap:anywhere; }
+.sustain-rows span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

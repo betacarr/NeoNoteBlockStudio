@@ -1,0 +1,7 @@
+.roll-batch .inspector-heading { margin-bottom: 10px; }
+.roll-batch form { display: grid; gap: 7px; padding-bottom: 2px; }
+.inspector .roll-batch .field { margin-bottom: 0; }
+.roll-batch form p { color: var(--fg-secondary); font-size: 10px; margin: 0; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.roll-batch form button { min-height: 24px; padding: 4px 8px; font-size: 11px; }
+.roll-batch details > summary { cursor: pointer; font-size: 11px; color: var(--fg-secondary); }
+.roll-batch form + details, .roll-batch summary + form { margin-top: 10px; }

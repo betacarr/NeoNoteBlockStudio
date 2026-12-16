@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import {desktop,makeProject,mod,note} from './core-edit-harness.mjs';
+
+const p=makeProject(24),q=p.ppq;
+p.tracks[3].locked=true;
+p.arrangementTrackGroups=[{id:'g',name:'Folded',trackIds:['t8','t9'],collapsed:true}];
+p.patterns[0].notes=[note('a',q,60),{...note('top0',q,72),velocity:.31}];
+p.patterns[1].notes=[note('b',q,64),{...note('top1',q,74),muted:true,velocity:.77}];
+const strip=({modifiedAt,...rest})=>rest;
+const muted=doc=>doc.patterns.flatMap(pt=>pt.notes.filter(n=>n.muted).map(n=>n.id));
+await desktop(p,async({page,key,menu,settle,snapshot,reopen,exportFile,button})=>{
+  const roll=()=>page.locator('.piano-viewport canvas');
+  const edit=async name=>{
+    await page.getByRole('menuitem',{name:'编辑',exact:true}).click();
+    await page.getByRole('menuitem',{name,exact:true}).click();await settle();
+  };
+  const initial=(await snapshot()).parsed;
+  const originalWire=await exportFile('mid');
+  assert.deepEqual(muted(initial),['top1']);
+  await page.locator('[data-testid=region][data-region-id=r0]').click({position:{x:18,y:18}});
+  await key(mod+'+a');await key(mod+'+Enter');await roll().waitFor();
+  await menu('settings');await button('操作与快捷键').click();
+  await page.getByLabel('快捷键基础预设').selectOption('logic');await button('应用快捷键').click();
+  await settle();await key('Escape');await settle();
+  await button('显示全部音符').click();await roll().focus();await edit('按条件选择音符…');
+  const dialog=page.getByRole('dialog',{name:'按条件选择音符'});
+  assert.match(await dialog.innerText(),/匹配 2 个音符 · 2 个片段/);
+  await dialog.getByRole('button',{name:'应用选择',exact:true}).click();await settle();
+  await roll().focus();await key('Shift+F10');
+  const context=page.getByRole('menu',{name:'音符编辑菜单'});
+  await context.getByRole('menuitem',{name:'静音所选音符',exact:true}).click();await settle();
+  const both=(await snapshot()).parsed;
+  const wanted=structuredClone(initial);wanted.patterns[0].notes[1].muted=true;
+  assert.deepEqual(strip(both),strip(wanted));
+  await menu('undo');assert.deepEqual(strip((await snapshot()).parsed),strip(initial));
+  await menu('redo');assert.deepEqual(strip((await snapshot()).parsed),strip(both));
+  await roll().focus();await edit('切换所选音符静音');
+  const none=(await snapshot()).parsed;assert.deepEqual(muted(none),[]);
+  assert.equal(none.patterns[0].notes[1].velocity,.31);assert.equal(none.patterns[1].notes[1].velocity,.77);
+  await menu('undo');const saved=await snapshot();assert.deepEqual(strip(saved.parsed),strip(both));
+  console.log('PASS 24-track simultaneous chords: highest per clip, Logic Shift+F10 mute, mixed undo/redo, restore velocities');
+  page=await reopen(saved.file);assert.deepEqual(strip((await snapshot()).parsed),strip(both));
+  const checked=async reports=>assert.match(reports.join(' '),/静音音符/);
+  const midi=await exportFile('mid',undefined,undefined,undefined,checked);
+  assert.deepEqual(midi,originalWire);assert.equal(midi.notes.filter(n=>n.on).length,26);
+  const nbs=await exportFile('nbs','bpm-7.5',undefined,undefined,checked);
+  assert.equal(nbs.notes.length,24);
+  assert.equal(nbs.notes.filter(n=>n.midi===72 || n.midi===74).length,2); // ordinary other tracks remain
+  console.log('PASS NBSX restart, all 26 source MIDI onsets, only 24 NBS onsets including independent same-key events');
+});

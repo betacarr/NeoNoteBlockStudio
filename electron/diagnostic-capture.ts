@@ -21,7 +21,12 @@ export class DiagnosticSnapshotCapture {
     });
   }
 
+  // Reject stale replies before they can replace the current audio state in the archive.
+  accepts(requestId: unknown): boolean {
+    return typeof requestId === 'string' && requestId === this.pending?.id;
+  }
+
   acknowledge(requestId: unknown): void {
-    if (typeof requestId === 'string' && requestId === this.pending?.id) this.pending.finish(true);
+    if (this.accepts(requestId)) this.pending?.finish(true);
   }
 }

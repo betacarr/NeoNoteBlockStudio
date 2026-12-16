@@ -43,6 +43,34 @@ function fixture(options: { selected?: string[]; trackTop?: number; height?: num
 }
 
 describe('ArrangementGroupGesture actual controller callbacks', () => {
+  it('toggles exactly the hit region on Ctrl/Cmd click, preserving the rest and choosing a valid primary', () => {
+    const s=fixture({selected:['e']});
+    const a=s.project.regions[0];
+    s.controller.startMarquee(s.event(35,44),a);
+    expect(s.preview()?.selected).toEqual(new Set(['a','e']));
+    expect(s.preview()?.box).toBeUndefined();
+    expect(s.select).not.toHaveBeenCalled();
+    s.controller.end(s.event(36,45));
+    expect(s.select).toHaveBeenLastCalledWith(new Set(['a','e']),'a');
+    s.controller.startMarquee(s.event(35,44),a);s.controller.end(s.event(35,44));
+    expect(s.select).toHaveBeenLastCalledWith(new Set(['e']),'e');
+    expect(s.commit).not.toHaveBeenCalled();
+  });
+  it('switches the pending modifier click to the established marquee rules only on drag', () => {
+    const s=fixture({selected:['e']});
+    s.controller.startMarquee(s.event(35,44),s.project.regions[0]);
+    s.controller.move(s.event(170,125));
+    expect(s.preview()?.selected).toEqual(new Set(['a','b']));
+    expect(s.preview()?.box).toEqual({left:35,top:44,width:135,height:81});
+    s.controller.end(s.event(170,125));
+    expect(s.select).toHaveBeenCalledExactlyOnceWith(new Set(['a','b']),'a');
+    const cancel=fixture();
+    cancel.controller.startMarquee(cancel.event(35,44),cancel.project.regions[0]);
+    cancel.view.fire('keydown',{key:'Escape'});cancel.controller.end(cancel.event(35,44));
+    expect(cancel.select).not.toHaveBeenCalled();
+    expect(cancel.captures.size).toBe(0);
+  });
+
   it('copies a Logic Alt-drag group atomically while preserving the original project and preview origins', () => {
     const s = fixture(); s.update({ preset: 'logic' }); s.controller.startMove(s.event(100, 52, { altKey: true }), s.project.regions[0]);
     s.controller.move(s.event(148, 104));
@@ -66,6 +94,27 @@ describe('ArrangementGroupGesture actual controller callbacks', () => {
     expect(s.preview()?.selected).toEqual(new Set(['a', 'b'])); expect(s.preview()?.box).toEqual({ left: 20, top: 31, width: 150, height: 94 });
     expect(s.select).not.toHaveBeenCalled(); s.controller.end(s.event(170, 125));
     expect(s.select).toHaveBeenCalledExactlyOnceWith(new Set(['a', 'b']), 'a'); expect(s.commit).not.toHaveBeenCalled(); expect(s.project).toEqual(s.original);
+  });
+
+  it('never captures a pointer in an arrangement with no selectable tracks', () => {
+    const s = fixture(); s.update({ tracks: [] });
+    s.controller.startMarquee(s.event(20, 80));
+    s.controller.move(s.event(2000, 2000)); s.controller.end(s.event(2000, 2000));
+    expect(s.controller.busy).toBe(false); expect(s.publish).not.toHaveBeenCalled();
+    expect(s.captures.size).toBe(0); expect(s.frames.size).toBe(0);
+  });
+
+  it('clips a captured marquee at the content edges and releases cleanly', () => {
+    const s = fixture({ selected: ['e'], height: 350, scrollHeight: 350 });
+    s.controller.startMarquee(s.event(550, 330)); // starts in blank space below the last lane
+    s.controller.move(s.event(-30, -90));
+    expect(s.preview()?.box).toEqual({ left: 0, top: 26, width: 550, height: 260 });
+    s.controller.move(s.event(5500, 600));
+    expect(s.preview()?.box).toEqual({ left: 550, top: 286, width: 4450, height: 0 });
+    s.controller.end(s.event(20, 31));
+    expect(s.select).toHaveBeenCalledExactlyOnceWith(new Set(['a', 'b', 'c', 'e']), 'e');
+    expect(s.preview()).toBeNull(); expect(s.captures.size).toBe(0);
+    expect(s.frames.size).toBe(0); expect(s.view.count + s.target.count).toBe(0);
   });
 
   it('adds Shift marquee results but excludes hidden track regions', () => {

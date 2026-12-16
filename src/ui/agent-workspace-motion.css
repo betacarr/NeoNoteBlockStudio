@@ -1,0 +1,32 @@
+.agent-workspace-fx {
+  position: fixed;
+  pointer-events: none;
+  z-index: 12;
+  box-sizing: border-box;
+  border-radius: var(--radius-control);
+  opacity: 0;
+}
+.agent-workspace-fx.scan {
+  background: linear-gradient(100deg, transparent 30%, var(--accent-border) 49%, var(--accent-border) 50%, transparent 60%) 100% 0 / 300% 100%, var(--glass-control);
+  border-inline: 1px solid var(--accent-border);
+}
+.agent-workspace-fx.removed { background: var(--state-mute-bg); border: 1px dashed var(--state-danger) }
+.agent-workspace-fx.preview {
+  opacity: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: center;
+  padding-top: 4px;
+  border: 1px dashed var(--state-warning);
+  color: var(--state-warning);
+  background: var(--accent-soft);
+  font-size: 11px;
+}
+.agent-workspace-fx.delta {
+  background: var(--bg-well);
+  color: var(--fg-primary);
+  border: 1px solid var(--accent-border);
+  font: 11px/21px system-ui;
+  text-align: center;
+}
+.agent-workspace-fx.knob { background: var(--fg-secondary); border-radius: 50%; box-shadow: 0 0 7px var(--fg-secondary) }

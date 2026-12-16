@@ -6,9 +6,14 @@ const stemPresetLabels = Object.fromEntries(STEM_SPLITTER_PRESET_IDS.map(id =>
   [`stem-preset-${id}`, `大分轨拆分器 · ${STEM_SPLITTER_PRESETS[id].label}`])) as Record<StemPresetCommand, string>;
 const unassignedStemPresets = Object.fromEntries(Object.keys(stemPresetLabels).map(command => [command, ''])) as Record<StemPresetCommand, string>;
 
+const editorToolDefaults = { 'search-track':'Ctrl+Alt+T', 'command-palette':'Ctrl+Shift+P', 'audition-phrase':'', 'select-cycle-notes':'', 'cycle-selection':'', 'cycle-selection-bars':'', 'edit-time-range':'', 'drum-steps':'', 'note-shape':'', 'note-filter':'', 'note-events':'', 'extract-voice':'', 'unlink-source':'', 'expand-loop':'', 'mute-notes':'', 'select-muted-regions':'', 'mute-regions':'', 'join-regions':'', 'repeat-notes':'', 'repeat-regions':'', 'transpose-regions':'' };
+
 export const SHORTCUT_COMMANDS = {
   play: '播放 / 暂停', undo: '撤销', redo: '重做', duplicate: '独立复制', 'split-region': '在播放头拆分片段', draw: '绘制工具', select: '选择工具', erase: '擦除工具', mixer: '混音器', metronome: '节拍器', quantize: '量化选中音符',
   'track-up': '上移当前轨道', 'track-down': '下移当前轨道', 'delete-track': '删除当前轨道', 'chord-track': '显示 / 隐藏和弦轨',
+  'search-track':'搜索并选择轨道', 'command-palette':'命令面板', 'audition-phrase':'试听所选乐句', 'select-cycle-notes':'选中循环区内起音',
+  'cycle-selection':'按所选音符或片段循环', 'cycle-selection-bars':'按所在小节循环',
+  'edit-time-range':'编排循环区段', 'drum-steps':'鼓组步进', 'note-filter':'按条件选择音符', 'note-events':'音符事件表', 'extract-voice':'所选音符分轨', 'unlink-source':'原位解除共享', 'expand-loop':'展开片段循环', 'mute-notes':'静音 / 取消静音所选音符', 'select-muted-regions':'选中可见的静音 MIDI 片段', 'mute-regions':'静音 / 取消静音所选 MIDI 片段', 'join-regions':'按轨合并片段', 'repeat-notes':'多次重复音符', 'repeat-regions':'多次重复片段', 'transpose-regions':'片段 / 所选音符统一移调', 'note-shape':'音符整形',
   ...stemPresetLabels,
 } as const;
 export type ShortcutCommand = keyof typeof SHORTCUT_COMMANDS;
@@ -16,9 +21,9 @@ export interface ShortcutSettings { preset: ShortcutPreset; shortcuts: Record<st
 export interface ShortcutConfig extends ShortcutSettings { format: 'nbsx-shortcuts'; version: 1 }
 export interface ShortcutIssue { commands: string[]; binding?: string; message: string }
 export const SHORTCUT_PRESETS: Record<ShortcutPreset, Record<ShortcutCommand, string>> = {
-  fl: { play: 'Space', undo: 'Ctrl+Z', redo: 'Ctrl+Y', duplicate: 'Ctrl+B', 'split-region': 'Ctrl+T', draw: 'P', select: 'E', erase: 'D', mixer: 'F9', metronome: '', quantize: 'Ctrl+Q', 'track-up': '', 'track-down': '', 'delete-track': '', 'chord-track': '', ...unassignedStemPresets },
-  logic: { play: 'Space', undo: 'Ctrl+Z', redo: 'Ctrl+Shift+Z', duplicate: 'Ctrl+D', 'split-region': 'Ctrl+T', draw: 'P', select: 'T', erase: 'E', mixer: 'X', metronome: 'K', quantize: 'Q', 'track-up': '', 'track-down': '', 'delete-track': '', 'chord-track': 'G', ...unassignedStemPresets },
-  nbs: { play: 'Space', undo: 'Ctrl+Z', redo: 'Ctrl+Y', duplicate: 'Ctrl+D', 'split-region': 'Ctrl+T', draw: 'P', select: 'S', erase: 'E', mixer: 'F9', metronome: '', quantize: 'Ctrl+Q', 'track-up': '', 'track-down': '', 'delete-track': '', 'chord-track': '', ...unassignedStemPresets },
+  fl: { ...editorToolDefaults, play: 'Space', undo: 'Ctrl+Z', redo: 'Ctrl+Shift+Z', duplicate: 'Ctrl+B', 'split-region': 'Ctrl+T', draw: 'P', select: 'E', erase: 'D', mixer: 'F9', metronome: '', quantize: 'Ctrl+Q', 'track-up': '', 'track-down': '', 'delete-track': '', 'chord-track': '', ...unassignedStemPresets },
+  logic: { ...editorToolDefaults, 'select-cycle-notes':'Shift+L', 'cycle-selection':'Ctrl+U', play: 'Space', undo: 'Ctrl+Z', redo: 'Ctrl+Shift+Z', duplicate: 'Ctrl+D', 'split-region': 'Ctrl+T', draw: 'P', select: 'T', erase: 'E', mixer: 'X', metronome: 'K', quantize: 'Q', 'track-up': '', 'track-down': '', 'delete-track': '', 'chord-track': 'G', ...unassignedStemPresets },
+  nbs: { ...editorToolDefaults, play: 'Space', undo: 'Ctrl+Z', redo: 'Ctrl+Shift+Z', duplicate: 'Ctrl+D', 'split-region': 'Ctrl+T', draw: 'P', select: 'S', erase: 'E', mixer: 'F9', metronome: '', quantize: 'Ctrl+Q', 'track-up': '', 'track-down': '', 'delete-track': '', 'chord-track': '', ...unassignedStemPresets },
 };
 export const isShortcutPreset = (value: unknown): value is ShortcutPreset => value === 'fl' || value === 'logic' || value === 'nbs';
 const isMac = (platform: string) => /mac|darwin/i.test(platform);
@@ -89,8 +94,10 @@ export function inspectShortcuts(preset: ShortcutPreset, overrides: unknown, pla
     try { const normalized = normalizeShortcut(value); shortcuts[command] = normalized; bindings[command as ShortcutCommand] = normalized; }
     catch (error) { bindings[command as ShortcutCommand] = ''; issues.push({ commands: [command], message: `${SHORTCUT_COMMANDS[command as ShortcutCommand]}：${(error as Error).message}` }); }
   }
-  // An existing custom use of K takes precedence over the newly added Logic default.
-  if (!Object.hasOwn(shortcuts, 'metronome') && Object.values(shortcuts).includes(bindings.metronome)) bindings.metronome = '';
+  // Preserve existing custom uses when adding new default shortcuts.
+  for (const command of ['metronome', 'chord-track', 'cycle-selection', 'select-cycle-notes', 'command-palette', 'search-track'] as const) {
+    if (!Object.hasOwn(shortcuts, command) && Object.values(shortcuts).includes(bindings[command])) bindings[command] = '';
+  }
   const occupied = new Map<string, { command: string; label: string }[]>();
   for (const fixed of fixedShortcuts(platform)) for (const binding of fixed.bindings) occupied.set(binding, [{ command: fixed.command, label: fixed.label }]);
   for (const [command, binding] of Object.entries(bindings)) {

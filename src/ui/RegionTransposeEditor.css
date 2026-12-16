@@ -1,0 +1,17 @@
+.transpose-edit .transpose-controls, .transpose-edit .transpose-controls > div,
+.transpose-edit .transpose-controls label, .transpose-edit .transpose-accept {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.transpose-edit .transpose-controls { justify-content: space-between; }
+.transpose-controls input { width: 84px; text-align: right; }
+.transpose-controls button { min-width: 42px; }
+.transpose-edit .transpose-suggest { justify-self: end; display: flex; flex-wrap: wrap; gap: 6px; }
+.transpose-edit .transpose-fallback > .transpose-suggest { justify-content: flex-end; }
+.transpose-edit details { padding-top: 8px; border-top: 1px solid var(--border-subtle); }
+.transpose-edit summary { cursor: pointer; }
+.transpose-edit ul { max-height: 142px; overflow: auto; margin: 7px 0 0; padding: 0; }
+.transpose-edit li { display: flex; justify-content: space-between; gap: 10px; padding: 4px 6px; }
+.transpose-edit li:nth-child(odd) { background: var(--glass-active); }
+.transpose-edit li span:last-child { white-space: nowrap; }
+.transpose-edit .warning { color: var(--state-warning); }
+.transpose-edit .transpose-accept { color: var(--fg-primary); }

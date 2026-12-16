@@ -6,6 +6,7 @@ import { filterTracks, trackInstrumentOptions } from '../src/core/track-filter';
 import type { Project } from '../src/core/types';
 import type { MixerProps } from '../src/ui/Mixer';
 import { captureEditorPointer } from '../src/ui/pointer-capture';
+import { createNumberInputHarness } from './helpers/commit-number-harness';
 
 // Actual Mixer, parameter, meter and filter components with persistent hooks and
 // real capture helper. DOM, listeners and meter readings are inert boundaries;
@@ -44,17 +45,17 @@ function fixture(project = projectFixture(), overrides: Partial<MixerProps> = {}
     getBoundingClientRect: () => ({ top: layout.top }),
     scrollIntoView: vi.fn(() => { throw new Error('Must reveal only through local scrollTop'); }),
   } : undefined;
-  let active: Instance, tree: Node, dirty = false, writesAfterUnmount = 0, liveOwner: object = {}, stripIndex = 0;
+  let active: Instance, tree: Node, dirty = false, writesAfterUnmount = 0, liveOwner: object = {}, liveNumber = 'document:0', stripIndex = 0;
   const mixerEvents: { type: string; value?: unknown }[] = [];
   const onSelect = vi.fn((track: Project['tracks'][number]) => { props = { ...props, selectedTrack: track.id }; });
   const onTrackChange = vi.fn((id: string, patch: Partial<Project['tracks'][number]>) => { mixerEvents.push({ type: 'track-commit', value: patch }); props = { ...props, project: { ...props.project, tracks: props.project.tracks.map(track => track.id === id ? { ...track, ...patch } : track) } }; });
   const onMasterChange = vi.fn((gain: number) => { mixerEvents.push({ type: 'master-commit', value: gain }); props = { ...props, project: { ...props.project, audio: { ...props.project.audio, masterGain: gain } } }; });
   const onTrackPreview = vi.fn((_id: string, patch: Partial<Project['tracks'][number]> | undefined) => { mixerEvents.push({ type: 'track-preview', value: patch }); });
   const onMasterPreview = vi.fn((gain: number | undefined) => { mixerEvents.push({ type: 'master-preview', value: gain }); });
-  const onInstrumentFilter = vi.fn((instrumentFilter: string) => { props = { ...props, instrumentFilter }; });
+  const onInstrumentFilter = vi.fn((instrumentFilter: string) => { props = { ...props, instrumentFilter }; }), onNumberPending = vi.fn();
   let props: MixerProps = { project, selectedTrack: project.tracks[0].id, instrumentFilter: '', onInstrumentFilter, onSelect, onTrackChange, onMasterChange, onTrackPreview, onMasterPreview,
     meters: Object.fromEntries([...project.tracks.map((track, index) => [track.id, (index + 1) / 10]), ['__master', .6]]), masterMeter: .6, playing: true, meterScope: 'tracks',
-    gestureOwner: liveOwner, getGestureOwner: () => liveOwner, ...overrides };
+    gestureOwner: liveOwner, getGestureOwner: () => liveOwner, numberContextKey: liveNumber, getNumberContextKey: () => liveNumber, onNumberPending, ...overrides };
   if (overrides.gestureOwner) liveOwner = overrides.gestureOwner;
   const slot = () => { const index = active.cursor++; return { instance: active, index, previous: active.hooks[index] }; };
   const useRef = (initial: unknown) => { const s = slot(); return s.instance.hooks[s.index] ??= { current: initial }; };
@@ -63,13 +64,14 @@ function fixture(project = projectFixture(), overrides: Partial<MixerProps> = {}
   const useMemo = (create: () => unknown, deps: unknown[]) => { const s = slot(); if (!s.previous || !same(s.previous.deps, deps)) s.instance.hooks[s.index] = { deps, value: create() }; return s.instance.hooks[s.index].value; };
   const useEffect = (effect: () => void | (() => void), deps?: unknown[]) => { const s = slot(); if (s.previous && same(s.previous.deps, deps)) return; const next: any = { deps }; s.instance.hooks[s.index] = next; effects.push(() => { s.previous?.cleanup?.(); next.cleanup = effect(); }); };
   const renderMixerElement = (type: any, attributes: any, ...children: any[]): Node => ({ type, props: { ...attributes, children } });
-  const InstrumentBlock = () => undefined;
-  const scope = { useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderMixerElement, filterTracks, trackInstrumentOptions, captureEditorPointer, InstrumentBlock };
+  const NumberInput = () => undefined, InstrumentBlock = () => undefined;
+  const scope = { useRef, useState, useMemo, useEffect, useLayoutEffect: useEffect, renderMixerElement, filterTracks, trackInstrumentOptions, captureEditorPointer, CommitNumberInput: NumberInput, InstrumentBlock };
   const components = Function(...Object.keys(scope), `${filterCode}\n${code}\nreturn {Mixer,MixerParameter,MixerMeter,TrackInstrumentFilter};`)(...Object.values(scope));
   const actual = new Set(Object.values(components)); let seenHosts = new Set<string>();
   const resolve = (node: any, path: string): any => {
     if (!node || typeof node !== 'object' || !('type' in node)) return node;
     if (typeof node.type === 'function') {
+      if (node.type === NumberInput) return node;
       if (node.type === InstrumentBlock) { iconProps.push(node.props); return node; }
       if (!actual.has(node.type)) return null;
       let instance = instances.get(path); if (!instance) { instance = { hooks: [], cursor: 0, seen: true, mounted: true }; instances.set(path, instance); }
@@ -82,7 +84,11 @@ function fixture(project = projectFixture(), overrides: Partial<MixerProps> = {}
         hasPointerCapture: (pointer: number) => captures.has(pointer), setPointerCapture: vi.fn((pointer: number) => captures.add(pointer)),
         releasePointerCapture: vi.fn((pointer: number) => { captures.delete(pointer); target.node.props.onLostPointerCapture?.({ pointerId: pointer }); target.releaseHook?.(); }),
         captures, scrollIntoView: vi.fn(() => { throw new Error('Mixer must not scroll the page'); }),
-        closest: vi.fn((selector: string) => selector === '.center-workspace' ? workspace : null),
+        closest: vi.fn((selector: string) => {
+          if (selector === '.center-workspace') return workspace;
+          if (selector === '[data-mixer-channel-toggle]' && target.node.props['data-mixer-channel-toggle'] !== undefined) return target;
+          return null;
+        }),
         getBoundingClientRect: () => layout ? ({ top: layout.mixerTop + initialTop - workspaceTop, bottom: layout.mixerBottom + initialTop - workspaceTop, height: layout.mixerBottom - layout.mixerTop }) : ({ top: 0, bottom: 0, height: 0 }),
       }); hosts.set(path, target);
     }
@@ -98,16 +104,18 @@ function fixture(project = projectFixture(), overrides: Partial<MixerProps> = {}
     while (effects.length) effects.shift()!(); if (++attempts > 20) throw new Error('Mixer harness did not settle'); } while (dirty); return tree; };
   const elements = (node: any): Node[] => !node || typeof node !== 'object' ? [] : [node, ...(node.props?.children ?? []).flatMap(elements)];
   const text = (node: any): string => typeof node === 'string' || typeof node === 'number' ? String(node) : node && typeof node === 'object' ? (node.props?.children ?? []).map(text).join('') : '';
-  const find = (label: string) => elements(render()).find(node => node.props['aria-label'] === label)!;
-  const event = (node: Node, patch: Record<string, unknown> = {}) => ({ currentTarget: node.dom, pointerId: 7, button: 0, key: '', preventDefault: vi.fn(), stopPropagation: vi.fn(), ...patch });
+  const findRendered = (label: string) => elements(tree).find(node => node.props['aria-label'] === label)!;
+  const find = (label: string) => { render(); return findRendered(label); };
+  const event = (node: Node, patch: Record<string, unknown> = {}) => ({ target: node.dom, currentTarget: node.dom, pointerId: 7, button: 0, key: '', preventDefault: vi.fn(), stopPropagation: vi.fn(), ...patch });
   render();
-  return { props: () => props, render, find, event, iconProps, view, document, onSelect, onTrackChange, onMasterChange, onTrackPreview, onMasterPreview, mixerEvents, onInstrumentFilter, workspace, workspaceWrites,
+  return { props: () => props, render, find, findRendered, flushState: () => { if (dirty) render(); }, event, iconProps, view, document, onSelect, onTrackChange, onMasterChange, onTrackPreview, onMasterPreview, mixerEvents, onInstrumentFilter, onNumberPending, workspace, workspaceWrites,
     update: (patch: Partial<MixerProps>) => { props = { ...props, ...patch }; render(); },
     elements: (node = render()) => elements(node), text: () => text(render()), strips: () => elements(render()).filter(node => node.props['data-track-id']),
+    number: (label: string) => find(`${label}百分比`).props,
     down: (label: string) => { const node = find(label); node.props.onPointerDown(event(node)); render(); },
     change: (label: string, value: number) => { const node = find(label); node.dom.value = String(value); node.props.onChange({ currentTarget: node.dom }); render(); },
     up: (label: string, pointerId = 7) => { const node = find(label); node.props.onPointerUp(event(node, { pointerId })); render(); },
-    setLiveOwner: (owner: object) => { liveOwner = owner; },
+    setLiveOwner: (owner: object) => { liveOwner = owner; }, setLiveNumber: (key: string) => { liveNumber = key; },
     listeners: () => view.count() + [...hosts.values()].reduce((sum, target) => sum + target.count(), 0),
     unmount: () => { for (const instance of instances.values()) { instance.mounted = false; for (const hook of instance.hooks) hook?.cleanup?.(); } }, writesAfterUnmount: () => writesAfterUnmount };
 }
@@ -149,10 +157,10 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
   it('retains gain above unity, precise percentages, original numbering and custom instrument identities', () => {
     const test = fixture();
     expect(test.find('Piano 音量').props).toMatchObject({ min: 0, max: 400, value: 275 });
-    expect(test.find('Piano 声像').props).toMatchObject({ value: 12.5, min: -100, max: 100, 'aria-valuetext': 'R 12.5%' });
-    expect(test.find('总输出音量').props).toMatchObject({ value: 70, min: 0, max: 200 }); expect(test.text()).toContain('8.8 dB');
+    expect(test.number('Piano 音量')).toMatchObject({ value: 275, max: 400 }); expect(test.number('Piano 声像')).toMatchObject({ value: 12.5, min: -100, max: 100 });
+    expect(test.number('总输出音量')).toMatchObject({ value: 70, min: 0, max: 200 }); expect(test.text()).toContain('8.8 dB');
     expect(test.iconProps.some(props => props.instrumentId === 'custom-one' && props.label === 'Custom sample')).toBe(true);
-    expect(test.find('选择轨道 4 Custom')).toBeDefined(); expect(test.text()).toContain('实时试听：音量、声像与 M/S 即时生效');
+    expect(test.find('选择轨道 4 Custom')).toBeDefined(); expect(test.text()).not.toContain('实时试听');
   });
 
   it('uses the actual filter while keeping master fixed, source order and a clear hidden-selection/empty result', () => {
@@ -164,10 +172,39 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
   });
 
   it('selects a different strip from its header, blank space or control focus without reselecting the active track', () => {
-    const test = fixture(), first = test.strips()[0]; first.props.onPointerDownCapture(); first.props.onFocusCapture(); test.find('选择轨道 1 Piano').props.onClick();
-    expect(test.onSelect).not.toHaveBeenCalled(); const second = test.strips()[1]; second.props.onPointerDownCapture(); test.render();
+    const test = fixture(), first = test.strips()[0]; first.props.onPointerDownCapture(test.event(first)); first.props.onFocusCapture(test.event(first)); test.find('选择轨道 1 Piano').props.onClick();
+    expect(test.onSelect).not.toHaveBeenCalled(); const second = test.strips()[1]; second.props.onPointerDownCapture(test.event(second)); test.render();
     expect(test.onSelect).toHaveBeenCalledExactlyOnceWith(test.props().project.tracks[1]); const node = test.strips()[1]; expect(node.props.className).toContain('active'); expect(node.props['aria-current']).toBe('true');
-    node.props.onFocusCapture(); expect(test.onSelect).toHaveBeenCalledOnce();
+    node.props.onFocusCapture(test.event(node)); expect(test.onSelect).toHaveBeenCalledOnce();
+    const knob = test.find('Bell 声像'), third = test.strips()[2]; third.props.onFocusCapture(test.event(knob, { currentTarget: third.dom }));
+    expect(test.onSelect).toHaveBeenLastCalledWith(test.props().project.tracks[2]);
+    test.find('选择轨道 4 Custom').props.onClick(); expect(test.onSelect).toHaveBeenLastCalledWith(test.props().project.tracks[3]);
+  });
+
+  it('keeps the editor selection when muting by pointer or soloing by keyboard on another strip', () => {
+    const test = fixture(), bass = test.strips()[1], mute = test.find('Bass 静音');
+    bass.props.onPointerDownCapture(test.event(mute, { currentTarget: bass.dom }));
+    mute.props.onPointerDown(test.event(mute));
+    bass.props.onFocusCapture(test.event(mute, { currentTarget: bass.dom }));
+    mute.props.onClick();
+    const bell = test.strips()[2], solo = test.find('Bell 独奏');
+    bell.props.onFocusCapture(test.event(solo, { currentTarget: bell.dom }));
+    solo.props.onClick();
+    expect(test.onTrackChange.mock.calls).toEqual([['track-1', { muted: true }], ['track-2', { solo: true }]]);
+    expect(test.onSelect).not.toHaveBeenCalled(); expect(test.props().selectedTrack).toBe('track-0');
+  });
+
+  it('preserves an unfinished draft when a channel toggle is attempted', () => {
+    const prepare = vi.fn(() => false), test = fixture(projectFixture(), { onPrepareChannelToggle: prepare });
+    const mute = test.find('Bass 静音'), pointer = test.event(mute);
+    mute.props.onPointerDown(pointer);
+    expect(pointer.preventDefault).toHaveBeenCalledOnce();
+    mute.props.onClick();
+    test.find('Bass 独奏').props.onClick();
+    expect(test.onTrackChange).not.toHaveBeenCalled();
+    prepare.mockReturnValue(true);
+    mute.props.onClick();
+    expect(test.onTrackChange).toHaveBeenCalledExactlyOnceWith('track-1', { muted: true });
   });
 
   it('shows real scoped meters without dimming the selected border, including an actual __master track ID', () => {
@@ -175,13 +212,54 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
     const test = fixture(project, { meters: { __master: .9, 'track-1': .4 }, masterMeter: .25 });
     expect(test.find('Piano 电平').props['aria-valuenow']).toBe(.9); expect(test.find('总输出电平').props['aria-valuenow']).toBe(.25);
     expect(test.find('Piano 电平').props.className).toContain('quiet'); expect(test.strips()[0].props.className).toBe('mixer-strip active');
-    test.update({ meterScope: 'master' }); expect(test.find('Piano 电平不可用').props.role).toBeUndefined(); expect(test.find('总输出电平').props['aria-valuenow']).toBe(.25); expect(test.text()).toContain('分轨电平不可用');
+    test.update({ meterScope: 'master' }); expect(test.find('Piano 电平不可用').props.role).toBeUndefined(); expect(test.find('总输出电平').props['aria-valuenow']).toBe(.25); expect(test.elements().find(node => node.props.className === 'mixer-toolbar')?.props.title).toBe('分轨电平不可用');
   });
 
   it('does not turn inherited meter properties into NaN styles', () => {
     const project = projectFixture(); project.tracks[0].id = '__proto__'; project.tracks[1].id = 'toString'; const test = fixture(project, { meters: {}, masterMeter: 0 });
     expect(test.find('Piano 电平不可用').props.children[0].props.style.height).toBe('0%'); expect(test.find('Bass 电平不可用').props.children[0].props.style.height).toBe('0%');
     expect(test.find('总输出电平').props['aria-valuenow']).toBe(0);
+  });
+
+  it('shows independent live and held Master peaks and clears each hold without new readings', () => {
+    vi.useFakeTimers();
+    const test = fixture(projectFixture(), { meters: {}, stereo: [.5, 0], masterMeter: .9 });
+    const left = () => test.findRendered('总输出左声道电平');
+    const right = () => test.findRendered('总输出右声道电平');
+    const marker = (meter: Node) => meter.props.children.find((child: Node) => child?.type === 'b');
+    try {
+      expect(left().props['aria-valuenow']).toBe(.5);
+      expect(right().props['aria-valuenow']).toBe(0);
+      const leftPeak = marker(left())?.props.style.bottom;
+      expect(leftPeak).toBeDefined();
+      expect(marker(right())).toBeUndefined();
+
+      vi.advanceTimersByTime(200);
+      test.update({ stereo: [.1, .25] });
+      expect(left().props['aria-valuenow']).toBe(.1);
+      expect(marker(left())?.props.style.bottom).toBe(leftPeak);
+      expect(right().props['aria-valuenow']).toBe(.25);
+      expect(marker(right())?.props.style.bottom).not.toBe(leftPeak);
+
+      vi.advanceTimersByTime(200);
+      test.update({ stereo: [0, 0] });
+      expect(left().props.children[0].props.style.height).toBe('0%');
+      expect(right().props.children[0].props.style.height).toBe('0%');
+      vi.advanceTimersByTime(499);
+      test.flushState();
+      expect(marker(left())).toBeDefined();
+      expect(marker(right())).toBeDefined();
+      vi.advanceTimersByTime(1);
+      test.flushState();
+      expect(marker(left())).toBeUndefined();
+      expect(marker(right())).toBeDefined();
+      vi.advanceTimersByTime(200);
+      test.flushState();
+      expect(marker(right())).toBeUndefined();
+    } finally {
+      test.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -249,8 +327,8 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
 
   it('locks volume/pan/reset while retaining M/S and accessible pressed state', () => {
     const project = projectFixture(); project.tracks[0].locked = true; const test = fixture(project);
-    expect(test.find('Piano 音量').props.disabled).toBe(true); expect(test.find('Piano 声像').props.disabled).toBe(true); expect(test.find('Piano 音量恢复100%').props.disabled).toBe(true);
-    test.down('Piano 音量'); test.change('Piano 音量', 300); test.find('Piano 音量恢复100%').props.onClick(); expect(test.onTrackChange).not.toHaveBeenCalled();
+    expect(test.number('Piano 音量').disabled).toBe(true); expect(test.find('Piano 声像').props.disabled).toBe(true); expect(test.find('Piano 音量恢复100%').props.disabled).toBe(true);
+    test.down('Piano 音量'); test.change('Piano 音量', 300); test.number('Piano 音量').onCommit(300); test.find('Piano 音量恢复100%').props.onClick(); expect(test.onTrackChange).not.toHaveBeenCalled();
     test.find('Piano 静音').props.onClick(); test.render(); expect(test.find('Piano 静音').props['aria-pressed']).toBe(true); test.find('Piano 独奏').props.onClick();
     expect(test.onTrackChange.mock.calls).toEqual([['track-0', { muted: true }], ['track-0', { solo: true }]]);
   });
@@ -264,11 +342,43 @@ describe('Mixer actual components and parameter callbacks (unit scope)', () => {
     expect(test.onTrackPreview).not.toHaveBeenCalled();
   });
 
+  it('keeps a real numeric draft across recording-only owner changes and preserves all appended notes', () => {
+    const test = fixture(), input = createNumberInputHarness(test.number('Piano 音量')), key = input.props().contextKey;
+    input.change('350.125'); expect(test.onTrackPreview).not.toHaveBeenCalled(); expect(test.onTrackChange).not.toHaveBeenCalled(); const project = { ...test.props().project, patterns: test.props().project.patterns.map(pattern => ({ ...pattern, notes: [...pattern.notes, newNote(480, 72, 600)] })) };
+    const notes = structuredClone(project.patterns[0].notes), owner = {}; test.setLiveOwner(owner); test.update({ project, gestureOwner: owner }); input.update(test.number('Piano 音量'));
+    expect(input.props().contextKey).toBe(key); expect(input.render().props.value).toBe('350.125'); expect(input.flush()).toBe(true); test.render();
+    expect(test.onTrackChange).toHaveBeenCalledExactlyOnceWith('track-0', { volume: 3.50125 }); expect(test.props().project.patterns[0].notes).toEqual(notes);
+    expect(test.onNumberPending.mock.calls).toEqual([[key, true], [key, false]]); input.unmount();
+    expect(test.onTrackPreview).not.toHaveBeenCalled();
+  });
+
+  it('rejects stale numeric generations before rerender and invalidates the actual draft when ownership changes', () => {
+    const test = fixture(), input = createNumberInputHarness(test.number('Piano 音量')), stale = test.number('Piano 音量').onCommit;
+    input.change('350'); test.setLiveNumber('document:1'); expect(stale(350)).toBe(false); expect(test.onTrackChange).not.toHaveBeenCalled();
+    test.update({ numberContextKey: 'document:1' }); input.update(test.number('Piano 音量')); expect(input.render().props.value).toBe('275'); expect(test.onNumberPending.mock.calls.at(-1)?.[1]).toBe(false); input.unmount();
+  });
+
+  it('uses real numeric parsing for the gain ceiling and master fraction instead of clipping legal values', () => {
+    const test = fixture(), input = createNumberInputHarness(test.number('Piano 音量')); input.change('400.1'); input.key('Enter'); expect(test.onTrackChange).not.toHaveBeenCalled(); expect(input.render().props['aria-invalid']).toBe(true); input.key('Escape'); input.unmount();
+    const master = createNumberInputHarness(test.number('总输出音量')); master.change('175.5'); expect(master.flush()).toBe(true); expect(test.onMasterChange).toHaveBeenCalledExactlyOnceWith(1.755); master.unmount();
+  });
+
   it('scrolls only the local horizontal channel viewport when selection changes, preserving vertical position', () => {
     const test = fixture(), viewport = test.elements().find(node => node.props.className === 'mixer-scroll')!.dom;
     viewport.scrollTop = 37; viewport.scrollLeft = 0; test.update({ selectedTrack: 'track-3' }); expect(viewport.scrollLeft).toBe(220); expect(viewport.scrollTop).toBe(37);
     viewport.scrollLeft = 0; test.update({ meters: { ...test.props().meters, 'track-0': .5 } }); expect(viewport.scrollLeft).toBe(0);
     expect(test.strips().every(node => !node.dom.scrollIntoView.mock.calls.length)).toBe(true);
+  });
+
+  it('preserves manual horizontal scroll after channel edits and reveals an explicitly reordered selection', () => {
+    const project = projectFixture(), test = fixture(project, { selectedTrack: 'track-3' });
+    const viewport = test.find('混音器轨道').dom;
+    viewport.scrollLeft = 50;
+    test.find('Piano 静音').props.onClick(); test.render();
+    expect(viewport.scrollLeft).toBe(50);
+    const current = test.props().project, tracks = [current.tracks[3], ...current.tracks.slice(0, 3)];
+    test.update({ project: { ...current, tracks } });
+    expect(viewport.scrollLeft).toBe(0);
   });
 
   it('previews master gain in gain units, commits once and only then clears its temporary value', () => {

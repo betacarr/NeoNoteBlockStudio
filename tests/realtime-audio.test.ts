@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { produce } from 'immer';
 import { AudioEngine } from '../src/audio/engine';
+import { planPhraseAudition } from '../src/audio/phrase-audition';
+import { SoundfontBackend } from '../src/audio/backends/soundfont';
 import { createDefaultDelay } from '../src/core/delay';
 import { createProject, newNote, newTrack } from '../src/core/project';
 import { moveRegion } from '../src/core/region-transfer';
@@ -8,6 +10,32 @@ import { applyRegionGroupMove } from '../src/core/region-batch';
 import { createRegionClipboard, planRegionPaste } from '../src/core/region-clipboard';
 import type { Project } from '../src/core/types';
 import type { TransportPosition } from '../src/core/transport';
+
+const synth = vi.hoisted(() => ({
+  create: vi.fn(),
+  noteOn: vi.fn(),
+  loadBank: vi.fn((_bytes: ArrayBuffer) => ({ presets: [] })),
+}));
+vi.mock('spessasynth_core', () => ({
+  SpessaLog: { setLogLevel() {} },
+  SoundBankLoader: { fromArrayBuffer: synth.loadBank },
+  SpessaSynthProcessor: class {
+    constructor() { synth.create(); }
+    readonly ready = Promise.resolve();
+    readonly voiceCount = 0;
+    soundBankManager = { addSoundBank() {} };
+    midiChannels = Array.from({ length: 16 }, () => ({ setDrums() {} }));
+    noteOn = synth.noteOn;
+    noteOff() {}
+    stopAll() {}
+    controllerChange() {}
+    programChange() {}
+    process(left: Float32Array, right: Float32Array, frame: number, count: number) {
+      left.fill(.5, frame, frame + count);
+      right.fill(.5, frame, frame + count);
+    }
+  },
+}));
 
 // Real engine APIs and scheduling, with an independent PCM/gain connection
 // graph at the Web Audio boundary. Panners are transparent signal nodes: their
@@ -17,32 +45,43 @@ class Parameter {
   setValueAtTime(value: number, _time: number) { this.value = value; return this; }
   setTargetAtTime(value: number, _time: number, _constant: number) { this.value = value; return this; }
   linearRampToValueAtTime(value: number, _time: number) { this.value = value; return this; }
+  exponentialRampToValueAtTime(value: number, _time: number) { this.value = value; return this; }
   cancelScheduledValues(_time: number) { return this; }
   cancelAndHoldAtTime(_time: number) { return this; }
 }
 class Pcm {
-  readonly data: Float32Array;
-  numberOfChannels = 1; sampleRate = 100;
-  constructor(readonly tag: string, value: number, readonly duration = 3) { this.data = new Float32Array(Math.round(duration * this.sampleRate)).fill(value); }
+  readonly channels: Float32Array[];
+  constructor(readonly tag: string, value: number | readonly number[], readonly duration = 3, readonly sampleRate = 100) {
+    this.channels = (typeof value === 'number' ? [value] : value).map(sample => new Float32Array(Math.round(duration * this.sampleRate)).fill(sample));
+  }
+  get numberOfChannels() { return this.channels.length; }
+  get data() { return this.channels[0]; }
   get length() { return this.data.length; }
-  getChannelData(_channel: number) { return this.data; }
-  copyToChannel(source: Float32Array, _channel: number) { this.data.set(source); }
+  getChannelData(channel: number) { return this.channels[channel]; }
+  copyToChannel(source: Float32Array, channel: number) { this.getChannelData(channel).set(source); }
 }
 class Node {
-  outputs = new Set<Node>(); disconnectCount = 0;
+  outputs = new Map<Node, number>(); disconnectCount = 0;
   constructor(readonly context: Context, readonly kind: string) { context.nodes.push(this); }
-  connect(node: Node) { this.outputs.add(node); return node; }
+  connect(node: Node, output = 0) { this.outputs.set(node, output); return node; }
   disconnect() { this.disconnectCount++; this.outputs.clear(); }
-  signal(time: number, seen = new Set<Node>()): number {
+  signal(time: number, seen = new Set<Node>(), channel = 0): number {
     if (seen.has(this)) throw new Error('Audio graph contains a cycle'); seen.add(this);
-    try { let sum = 0; for (const node of this.context.nodes) if (node.outputs.has(this)) sum += node.signal(time, seen); return sum; }
+    try {
+      let sum = 0;
+      for (const node of this.context.nodes) {
+        const output = node.outputs.get(this);
+        if (output !== undefined) sum += node.signal(time, seen, node.kind === 'splitter' ? output : channel);
+      }
+      return sum;
+    }
     finally { seen.delete(this); }
   }
 }
 class Gain extends Node {
   gain = new Parameter();
   constructor(context: Context) { super(context, 'gain'); }
-  signal(time: number, seen?: Set<Node>) { return super.signal(time, seen) * this.gain.value; }
+  signal(time: number, seen?: Set<Node>, channel?: number) { return super.signal(time, seen, channel) * this.gain.value; }
 }
 class Panner extends Node {
   positionX = new Parameter(); positionY = new Parameter(); positionZ = new Parameter();
@@ -56,32 +95,55 @@ class Analyser extends Node {
   getFloatTimeDomainData(data: Float32Array) { data.fill(this.signal(this.context.currentTime)); }
 }
 class Source extends Node {
-  buffer?: Pcm; playbackRate = new Parameter(); onended?: () => void;
+  buffer?: Pcm; playbackRate = new Parameter(); detune = new Parameter(); onended?: () => void;
   loop = false; loopStart = 0; loopEnd = 0; when = Infinity; offset = 0; duration = Infinity;
+  submittedAt = Infinity;
   startTimes: number[] = []; stopTimes: number[] = []; private queuedEnd = false;
+  private endedListeners: (() => void)[] = [];
   constructor(context: Context) { super(context, 'source'); }
-  start(when = this.context.currentTime, offset = 0, duration = Infinity) { this.startTimes.push(when); this.when = when; this.offset = offset; this.duration = duration; }
-  stop(when = this.context.currentTime) { this.stopTimes.push(when); if (!this.queuedEnd) { this.queuedEnd = true; this.context.ended.push(() => this.onended?.()); } }
-  signal(time: number) {
+  addEventListener(_event: 'ended', listener: () => void) { this.endedListeners.push(listener); }
+  start(when = this.context.currentTime, offset = 0, duration = Infinity) { this.startTimes.push(when); this.when = when; this.offset = offset; this.duration = duration; this.submittedAt = this.context.currentTime; }
+  stop(when = this.context.currentTime) { this.stopTimes.push(when); if (!this.queuedEnd) { this.queuedEnd = true; this.context.ended.push(() => { this.onended?.(); for (const listener of this.endedListeners) listener(); }); } }
+  signal(time: number, _seen?: Set<Node>, channel = 0) {
     if (!this.buffer || time < this.when || this.stopTimes.some(stop => time >= stop) || time >= this.when + this.duration) return 0;
     const frame = Math.floor((this.offset + (time - this.when) * this.playbackRate.value) * this.buffer.sampleRate);
-    return this.buffer.data[frame] ?? 0;
+    return this.buffer.getChannelData(this.buffer.numberOfChannels === 1 ? 0 : channel)?.[frame] ?? 0;
   }
+}
+class Oscillator extends Node {
+  type = ''; frequency = new Parameter(); onended?: () => void; when = Infinity;
+  submittedAt = Infinity; startTimes: number[] = [];
+  constructor(context: Context) { super(context, 'oscillator'); }
+  start(when: number) {
+    this.submittedAt = this.context.currentTime;
+    this.startTimes.push(when);
+    this.when = when;
+  }
+  stop(_when?: number) {}
 }
 class Context {
   currentTime = 0; sampleRate = 100; nodes: Node[] = []; sources: Source[] = []; panners: Panner[] = []; ended: (() => void)[] = [];
+  oscillators: Oscillator[] = [];
   decoded: (Pcm | Promise<Pcm>)[] = [];
   destination = new Node(this, 'destination'); resume = vi.fn(async () => {});
   createBufferSource() { const source = new Source(this); this.sources.push(source); return source; }
+  createOscillator() { const voice = new Oscillator(this); this.oscillators.push(voice); return voice; }
   createGain() { return new Gain(this); }
   createPanner() { const panner = new Panner(this); this.panners.push(panner); return panner; }
+  createStereoPanner() { return Object.assign(new Node(this, 'stereo-panner'), { pan: new Parameter() }); }
   createAnalyser() { return new Analyser(this); }
   decodeAudioData = vi.fn(async (_bytes: ArrayBuffer) => this.decoded.shift() ?? new Pcm('decoded-rendered', .25, 4));
-  createBuffer(_channels: number, frames: number, rate: number) { return new Pcm('padding', 0, frames / rate); }
+  createBuffer(channels: number, frames: number, rate: number) { return new Pcm('padding', Array<number>(channels).fill(0), frames / rate, rate); }
   flushEnded() { while (this.ended.length) this.ended.shift()!(); }
 }
-function fixture({ twoTracks = true, period = 200 } = {}) {
-  vi.useFakeTimers(); const context = new Context(); vi.stubGlobal('AudioContext', class { constructor() { return context; } });
+class StereoContext extends Context {
+  createChannelSplitter(channels: number) {
+    expect(channels).toBe(2);
+    return new Node(this, 'splitter');
+  }
+}
+function fixture({ twoTracks = true, period = 200, stereo = false } = {}) {
+  vi.useFakeTimers(); const context = stereo ? new StereoContext() : new Context(); vi.stubGlobal('AudioContext', class { constructor() { return context; } });
   const project = createProject('Live mix'), engine = new AudioEngine();
   project.ppq = 100; project.tempos = [{ tick: 0, bpm: 60 }]; project.audio.mode = 'studio'; project.audio.masterGain = .5;
   project.tracks[0].id = 'track-a'; project.patterns[0].id = 'pattern-a'; project.regions[0].trackId = 'track-a'; project.regions[0].patternId = 'pattern-a';
@@ -115,9 +177,337 @@ function addReference(project: Project, startTick = 0, gain = 1) {
   project.reference = { assetId: 'reference', startTick, gain };
   project.assets.push({ id: 'reference', name: 'reference.wav', mime: 'audio/wav', data: 'AA==' });
 }
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('playback startup on the shared audio clock', () => {
+  it.each([
+    { mode: 'live', delay: 'metronome lookahead' },
+    { mode: 'rendered', delay: 'metronome lookahead' },
+    { mode: 'live', delay: 'reference source' },
+    { mode: 'rendered', delay: 'reference source' },
+    { mode: 'live', delay: 'sample source' },
+    { mode: 'live', delay: 'first click envelope' },
+    { mode: 'rendered', delay: 'first click envelope' },
+  ])('aligns the first $mode pulse with the downbeat during slow $delay', async ({ mode, delay }) => {
+    const { engine, project, context, stop } = fixture({ twoTracks: false });
+    const main = new Pcm('main-pulse', 0, 4), reference = new Pcm('reference-pulse', 0, 4);
+    main.data[0] = reference.data[0] = .5;
+    const pulses = [main];
+    if (delay !== 'sample source') {
+      addReference(project);
+      context.decoded.push(reference);
+      pulses.push(reference);
+    }
+    let restoreEnvelope = () => {};
+    if (delay === 'first click envelope') {
+      const ramp = Parameter.prototype.exponentialRampToValueAtTime;
+      const spy = vi.spyOn(Parameter.prototype, 'exponentialRampToValueAtTime')
+        .mockImplementationOnce(function (this: Parameter, value, time) {
+          context.currentTime += .16;
+          return ramp.call(this, value, time);
+        });
+      restoreEnvelope = () => spy.mockRestore();
+    } else if (delay === 'metronome lookahead') {
+      const createOscillator = context.createOscillator.bind(context);
+      vi.spyOn(context, 'createOscillator').mockImplementation(() => {
+        if (context.oscillators.length === 1) context.currentTime += .1;
+        return createOscillator();
+      });
+    } else {
+      const createBufferSource = context.createBufferSource.bind(context);
+      vi.spyOn(context, 'createBufferSource').mockImplementation(() => {
+        if (context.sources.length === (mode === 'rendered' ? 1 : 0)) context.currentTime += .1;
+        return createBufferSource();
+      });
+    }
+    engine.setMetronome(true);
+
+    try {
+      if (mode === 'live') {
+        engine.buffers.set('harp', main as unknown as AudioBuffer);
+        expect(await engine.play(project, 0)).toBe(true);
+      } else {
+        context.decoded.push(main);
+        expect(await engine.playRendered(project, Uint8Array.of(1), 0)).toBe(true);
+      }
+
+      expect(context.currentTime).toBeCloseTo(delay === 'first click envelope' ? .16 : .1, 10);
+      const [downbeat, nextBeat] = context.oscillators;
+      expect(downbeat.frequency.value).toBe(1500);
+      expect(nextBeat.frequency.value).toBe(1000);
+      if (delay !== 'first click envelope') {
+        const start = (delay === 'metronome lookahead' ? 0 : .1) + (mode === 'live' ? .05 : .03);
+        expect(downbeat.when).toBeCloseTo(start, 10);
+      }
+      for (const click of [downbeat, nextBeat]) {
+        expect(click.startTimes).toEqual([click.when]);
+        expect(click.submittedAt).toBeLessThan(click.when);
+      }
+      expect(nextBeat.when - downbeat.when).toBeCloseTo(1, 10);
+      expect(context.sources).toHaveLength(pulses.length);
+      for (const pulse of pulses) {
+        const source = context.sources.find(candidate => candidate.buffer === pulse)!;
+        expect(source.when, pulse.tag).toBeCloseTo(downbeat.when, 10);
+        expect(source.startTimes, pulse.tag).toEqual([source.when]);
+        expect(source.submittedAt, pulse.tag).toBeLessThan(downbeat.when);
+        expect(source.offset, pulse.tag).toBe(0);
+        expect(source.signal(downbeat.when), pulse.tag).toBe(.5);
+      }
+    } finally {
+      restoreEnvelope();
+      stop();
+    }
+  });
+});
+
+function soundfontSource() {
+  return {
+    list: vi.fn(async () => [{ id: 'default-bank', name: 'Test bank', sha256: 'default-bank' }]),
+    read: vi.fn(async (_id: string) => Uint8Array.of(1, 2, 3)),
+  };
+}
+
+describe('live note mute',()=>{
+  it.each(['minecraft','soundfont'] as const)('stops current notes and their active echo without cancelling an exact sibling unison in %s',async backend=>{
+    const {engine,project,context,advance,apply,stop}=fixture({twoTracks:false});
+    if (backend==='soundfont') {
+      const source=soundfontSource();
+      vi.stubGlobal('window',{desktop:{agent:{banks:source.list,bank:source.read}}});
+      project.tracks[0].monitor={backend};
+    }
+    const notes=project.patterns[0].notes;
+    notes[0].duration=100;
+    notes.push({...notes[0],id:'other',velocity:.3});
+    project.tracks[0].delay={...createDefaultDelay(),enabled:true,mode:'tail',interval:.25,tail:.5};
+    await engine.play(project,0);
+    advance(.2);advance(.32);
+    expect(context.sources).toHaveLength(4);
+    const before=engine.position()!;
+    const muted=produce(project,d=>{d.patterns[0].notes[0].muted=true;});
+    apply(muted);
+    expect(context.sources.map(s=>s.stopTimes.includes(.32))).toEqual([true,false,true,false]);
+    expect(engine.position()?.tick).toBeCloseTo(before.tick);
+    advance(.45);advance(.58);
+    expect(context.sources).toHaveLength(5);
+    apply(project);advance(.77);
+    expect(context.sources).toHaveLength(5);
+    stop();
+  });
+});
+
+describe('temporary phrase audition',()=>{
+  it.each(['minecraft','soundfont'] as const)('schedules selected notes, cancels delayed voices, never seeks the transport (%s)',async backend=>{
+    const {engine,project,context,stop}=fixture();
+    if (backend==='soundfont') {
+      const bank=soundfontSource();
+      vi.stubGlobal('window',{desktop:{agent:{banks:bank.list,bank:bank.read}}});
+    }
+    project.tracks[0].monitor={backend};
+    project.tracks[0].delay={...createDefaultDelay(),enabled:true,mode:'tail',interval:.5,tail:1};
+    project.tracks[1].solo=true;
+    const old=structuredClone(project);
+    const selection={kind:'notes' as const,primaryId:project.regions[0].id,ids:new Set(['dry-a'])};
+    const result=planPhraseAudition({project,selection,visible:new Set(['track-a'])});
+    engine.onPosition=vi.fn();
+    await engine.auditionProject(result.preview);
+    expect(engine.auditionActive).toBe(true);expect(engine.playing).toBe(false);
+    expect(context.sources).toHaveLength(3);
+    timesClose(context.sources.map(s=>s.when),[.005,.505,1.005]);
+    stop();
+    expect(context.sources.every(s=>s.stopTimes.length>0)).toBe(true);
+    expect(engine.auditionActive).toBe(false);
+    expect(engine.onPosition).not.toHaveBeenCalled();
+    expect(project).toEqual(old);
+  });
+});
+
+describe('live region audition', () => {
+  it.each(['minecraft','soundfont'] as const)('stops only muted occurrences and cancels upcoming echoes in %s', async backend => {
+    const {engine,project,context,advance,apply,stop}=fixture({twoTracks:false});
+    if(backend==='soundfont'){
+      const source=soundfontSource();
+      vi.stubGlobal('window',{desktop:{agent:{banks:source.list,bank:source.read}}});
+      project.tracks[0].monitor={backend};
+    }
+    project.patterns[0].notes[0].duration=100;
+    project.tracks[0].delay={...createDefaultDelay(),enabled:true,mode:'tail',interval:.5,tail:.5};
+    project.regions.push({...project.regions[0],id:'sibling',start:0});
+    await engine.play(project,0);
+    advance(.1);expect(context.sources).toHaveLength(2);
+    const first=context.sources[0],other=context.sources[1],position=engine.position()!;
+    const muted=produce(project,d=>{d.regions[0].muted=true;});
+    apply(muted);
+    expect(first.stopTimes).toContain(.1);expect(other.stopTimes).not.toContain(.1);
+    expect(engine.position()?.tick).toBeCloseTo(position.tick);
+    advance(.45);advance(.6);
+    expect(context.sources).toHaveLength(3);
+    apply(project);
+    advance(.8);expect(context.sources).toHaveLength(3); // no retroactive attack
+    stop();
+  });
+});
+
+describe('SoundFont playback', () => {
+  it('does not repan independent GM echoes, including the center tap, during live dry pan changes', async () => {
+    const {engine,project,context,advance,stop} = fixture({twoTracks:false});
+    const t=project.tracks[0]; t.pan=.25; project.patterns[0].notes[0].pan=.25;
+    t.delay={...createDefaultDelay(),enabled:true,mode:'tail',interval:.25,tail:.5,panMode:'center-right',panAmount:.5};
+    const source=soundfontSource();
+    vi.stubGlobal('window',{desktop:{agent:{banks:source.list,bank:source.read}}});
+    t.monitor={backend:'soundfont'};
+    await engine.play(project,0); advance(.25); advance(.5);
+    const pans=()=>context.sources.map(s=>{
+      const gain=[...s.outputs.keys()][0] as Gain;
+      const panner=[...gain.outputs.keys()][0] as Node & {pan:Parameter};
+      return panner.pan.value;
+    });
+    expect(pans()).toEqual([.5,0,.5]);
+    engine.previewTrack(t.id,{pan:-.75}); expect(pans()).toEqual([-.5,0,.5]);
+    engine.previewTrack(t.id,undefined); expect(pans()).toEqual([.5,0,.5]);
+    stop();
+  });
+  it('keeps the original GM drum keys after a live structural edit', async () => {
+    const { engine, project, advance, stop } = fixture({ twoTracks: false });
+    const source = soundfontSource();
+    vi.stubGlobal('window', { desktop: { agent: { banks: source.list, bank: source.read } } });
+    project.tracks[0].monitor = { backend: 'soundfont' };
+    project.tracks[0].midiChannel = 9;
+    project.tracks[0].drumPresetId = 'kit';
+    project.patterns[0].notes[0].midi = 38;
+    project.drumPresets = [{ id: 'kit', name: 'Kit', mappings: [38, 40].map(trigger => ({
+      id: `mapping-${trigger}`, trigger,
+      notes: [{ id: `hit-${trigger}`, instrumentId: 'harp', midi: 66, offsetBeats: 0, durationBeats: .25, velocity: .75 }],
+    })) }];
+    engine.buffers.delete('harp');
+    await engine.play(project, 0);
+    advance(.2);
+    const edited = produce(project, draft => {
+      draft.tracks[0].name = 'Edited kit';
+      draft.patterns[0].notes.push(newNote(50, 40, 5));
+    });
+    expect(engine.updateProject(edited)).toBe(true);
+    advance(.5);
+    expect(synth.noteOn.mock.calls.map(([channel, midi]) => [channel, midi])).toEqual([[9, 38], [9, 40]]);
+    expect(source.list).toHaveBeenCalledTimes(1);
+    expect(source.read).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it('waits for embedded Minecraft samples while a GM track plays without Minecraft PCM', async () => {
+    const { engine, project, context, advance, stop } = fixture();
+    const source = soundfontSource();
+    vi.stubGlobal('window', { desktop: { agent: { banks: source.list, bank: source.read } } });
+    project.tracks[1].monitor = { backend: 'soundfont' };
+    engine.buffers.delete('bass');
+    await engine.play(project, 0);
+    advance(.2);
+    const edited = withEmbeddedFuture(project);
+    let resolve!: (value: Pcm) => void;
+    context.decoded.push(new Promise<Pcm>(done => { resolve = done; }));
+    const loading = engine.loadProjectSamples(edited);
+    expect(engine.updateProject(edited)).toBe(false);
+    await vi.waitFor(() => expect(context.decodeAudioData).toHaveBeenCalledTimes(1));
+    resolve(new Pcm('embedded', .2));
+    await loading;
+    advance(.5);
+    expect(context.sources.at(-1)?.buffer?.tag).toBe('embedded');
+    stop();
+  });
+
+  it('preserves repeating GM delay attenuation after a live mixer change', async () => {
+    const { engine, project, context, advance, stop } = fixture({ twoTracks: false });
+    const source = soundfontSource();
+    vi.stubGlobal('window', { desktop: { agent: { banks: source.list, bank: source.read } } });
+    project.tracks[0].monitor = { backend: 'soundfont' };
+    project.tracks[0].delay = { ...createDefaultDelay(), enabled: true, mode: 'tail', interval: .25, tail: .5 };
+    await engine.play(project, 0);
+    advance(.25);
+    advance(.5);
+    const gains = () => context.sources.map(source => ([...source.outputs.keys()][0] as Gain).gain.value);
+    expect(gains()).toEqual([.5, .125, .0625]);
+    expect(synth.noteOn).toHaveBeenCalledExactlyOnceWith(0, 66, 64);
+    engine.previewTrack(project.tracks[0].id, { volume: .5 });
+    expect(gains()).toEqual([.25, .0625, .03125]);
+    stop();
+  });
+
+  it('shares bank synths across tracks and project snapshots and reloads only a changed bank', async () => {
+    const source = soundfontSource(), backend = new SoundfontBackend(() => {}, source);
+    const project = createProject('Shared banks');
+    project.audio.previewBackend = 'soundfont';
+    project.tracks.push(newTrack('Other GM track'));
+    const duplicate = structuredClone(project);
+    await Promise.all([backend.prepare(project), backend.prepare(duplicate)]);
+    expect(synth.create).toHaveBeenCalledTimes(1);
+    expect(source.read).toHaveBeenCalledExactlyOnceWith('default-bank');
+    expect(backend.ready(structuredClone(project))).toBe(true);
+    const edited = produce(project, draft => {
+      draft.tracks[0].monitor = { backend: 'soundfont', soundfontId: 'other-bank' };
+    });
+    expect(backend.ready(edited)).toBe(false);
+    await backend.prepare(edited);
+    expect(backend.ready(structuredClone(edited))).toBe(true);
+    expect(synth.create).toHaveBeenCalledTimes(2);
+    expect(source.read.mock.calls).toEqual([['default-bank'], ['other-bank']]);
+  });
+
+  it('retains recently accessed banks and passes full buffers to the loader without copying', async () => {
+    const full = Uint8Array.of(1, 2, 3), sliced = full.subarray(1);
+    const source = { ...soundfontSource(), read: vi.fn(async (id: string) => id === 'slice' ? sliced : full) };
+    const backend = new SoundfontBackend(() => {}, source);
+    for (const id of ['full', 'slice', 'third', 'fourth', 'full', 'fifth', 'full', 'slice']) await backend.presets(id);
+    expect(source.read.mock.calls.flat()).toEqual(['full', 'slice', 'third', 'fourth', 'fifth', 'slice']);
+    expect(synth.loadBank.mock.calls[0][0]).toBe(full.buffer);
+    expect(new Uint8Array(synth.loadBank.mock.calls[1][0])).toEqual(sliced);
+  });
+});
 
 describe('real-time Web mix updates through the actual engine', () => {
+  it('does not repan independent Minecraft echoes, including the center tap, during live dry pan changes', async () => {
+    const {engine,project,context,advance,stop} = fixture({twoTracks:false});
+    const t=project.tracks[0]; t.pan=.25; project.patterns[0].notes[0].pan=.25;
+    t.delay={...createDefaultDelay(),enabled:true,mode:'tail',interval:.25,tail:.5,panMode:'center-right',panAmount:.5};
+    await engine.play(project,0); advance(.25); advance(.5);
+    const pans=()=>context.panners.map(p=>p.positionX.value);
+    expect(pans()).toEqual([1,0,1]);
+    engine.previewTrack(t.id,{pan:-.75}); expect(pans()).toEqual([-1,0,1]);
+    engine.previewTrack(t.id,undefined); expect(pans()).toEqual([1,0,1]);
+    stop();
+  });
+  it.each(['voice', 'position'])('stops the realtime scheduler and reports a delayed %s failure once', async (origin) => {
+    const { engine, project, context, advance } = fixture({ twoTracks: false });
+    project.patterns[0].notes.push(newNote(50, 66, 5));
+    engine.onPlaybackError = vi.fn();
+    engine.onEnded = vi.fn();
+    await engine.play(project, 0);
+    const fail = vi.fn(() => { throw Error('audio scheduling failure'); });
+    if (origin === 'voice') vi.spyOn(context, 'createBufferSource').mockImplementation(fail);
+    else engine.onPosition = fail;
+    advance(.5);
+    advance(.6);
+    expect(engine.playing).toBe(false);
+    expect(context.sources[0].stopTimes).toEqual([.5]);
+    expect(fail).toHaveBeenCalledTimes(1);
+    expect(engine.onPlaybackError).toHaveBeenCalledExactlyOnceWith('audio scheduling failure');
+    expect(engine.onEnded).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { samples: [-.5, 0], stereo: [.5, 0], master: .5 },
+    { samples: [0, -.75], stereo: [0, .75], master: .75 },
+    { samples: [.25, -.75], stereo: [.25, .75], master: .75 },
+  ])('measures the absolute Master peak of each rendered channel for $samples', async ({ samples, stereo, master }) => {
+    const { engine, project, context, advance, stop } = fixture({ stereo: true });
+    context.decoded.push(new Pcm('stereo-rendered', samples, 4));
+    await engine.playRendered(project, Uint8Array.of(1), 0);
+    advance(.2);
+    expect(engine.meterLevels()).toEqual({ tracks: {}, master, stereo });
+    expect(engine.levels()).toEqual({ __master: master });
+    expect(samples.map((_, channel) => context.destination.signal(context.currentTime, undefined, channel))).toEqual(samples);
+    stop();
+    expect(engine.meterLevels()).toEqual({ tracks: {}, master: 0 });
+    expect(context.nodes.every(node => node.outputs.size === 0)).toBe(true);
+  });
+
   it('replaces future builtin voices from embedded PCM and Undo restores library PCM without changing already sounding tails', async () => {
     const test = fixture({ twoTracks: false }), { engine, project, context, stop } = test;
     project.patterns[0].notes.push({ ...newNote(50, 66, 5), id: 'replacement-onset' }, { ...newNote(100, 66, 5), id: 'restored-onset' });

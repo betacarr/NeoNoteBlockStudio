@@ -23,7 +23,7 @@ function fixture() {
   ];
   source.patterns = [
     { id: 'pattern-a', name: 'Full source A', length: 960, notes: [
-      { ...newNote(60, 60, 120.5), id: 'note-a', velocity: .73, pan: -.2, detune: 12.5, height: .75, midiSource: { onOrder: 7, offOrder: 12, releaseVelocity: 41, offSourceTrack: 3 } },
+      { ...newNote(60, 60, 121), id: 'note-a', velocity: .73, pan: -.2, detune: 12.5, height: .75, midiSource: { onOrder: 7, offOrder: 12, releaseVelocity: 41, offSourceTrack: 3 } },
       { ...newNote(1200, 64, 0), id: 'cropped-out', instrumentId: 'custom' },
     ], midiEvents: [
       { id: 'sysex', tick: 30, order: 5, sourceTrack: 11, event: { deltaTime: 0, type: 'sysEx', data: [1, 2, 3] } },
@@ -41,7 +41,7 @@ function fixture() {
   source.midi = { schema: 1, format: 1, sourceAssetId: 'source-archive', conductor: [{ id: 'source-conductor', tick: 0, order: 1, event: { deltaTime: 0, type: 'text', text: 'Do not transfer' } }] };
   source.reference = { assetId: 'source-reference', startTick: 100, gain: .5 };
   target.tracks = [{ ...newTrack('Target first', 0, 'bell'), id: 'target-0', volume: 2, pan: .3 }, { ...newTrack('Locked unused gap', 1), id: 'target-1', locked: true }, { ...newTrack('Target last', 2, 'flute'), id: 'target-2' }];
-  target.regions[0].trackId = 'target-0'; target.patterns[0].notes = [{ ...newNote(17.25, 55, 61.5), id: 'untouched-target-note' }];
+  target.regions[0].trackId = 'target-0'; target.patterns[0].notes = [{ ...newNote(17, 55, 62), id: 'untouched-target-note' }];
   target.tempos = [{ tick: 0, bpm: 96 }, { tick: 960, bpm: 180 }];
   target.assets.push({ id: 'target-archive', name: 'target.mid', mime: 'audio/midi', data: 'AgMEBQ==' });
   target.midi = { schema: 1, format: 1, sourceAssetId: 'target-archive', conductor: [{ id: 'target-conductor', tick: 21, order: 9, sourceTrack: 1, event: { deltaTime: 0, type: 'sysEx', data: [9, 8] } }] };
@@ -96,7 +96,7 @@ describe('pure PPQ-aware region paste placement and resources', () => {
     ]);
     expect(plan.primaryRegionId).toBe(plan.regions[1].id); // top source row, even though the lower row is earlier
     const top = plan.patterns[1]; expect(top.name).toBe('Full source A'); expect(top.length).toBe(1920);
-    expect(top.notes.map(note => [note.tick, note.duration])).toEqual([[120, 241], [2400, 0]]);
+    expect(top.notes.map(note => [note.tick, note.duration])).toEqual([[120, 242], [2400, 0]]);
     expect(top.notes[0]).toMatchObject({ midi: 60, velocity: .73, pan: -.2, detune: 12.5, height: .75, midiSource: { onOrder: 7, offOrder: 12, releaseVelocity: 41 } });
     expect(top.midiEvents!.map(({ id, ...event }) => event)).toEqual([
       { tick: 60, order: 5, sourceTrack: 11, event: { deltaTime: 0, type: 'sysEx', data: [1, 2, 3] } },
@@ -110,12 +110,22 @@ describe('pure PPQ-aware region paste placement and resources', () => {
     expect(validateProject(result)).toBe(result); const reopened = openNbsx(saveNbsx(result)); expect({ ...reopened, modifiedAt: result.modifiedAt }).toEqual(result);
   });
 
-  it('supports fractional downscaling and zero display durations without rounding to a grid', () => {
-    const { source, target, copied } = fixture(); source.ppq = 960; target.ppq = 480;
-    source.patterns[0].notes[0].tick = 60.25; source.patterns[0].notes[0].duration = .25;
+  it('keeps adjacent regions and notes joined and preserves chord onsets when converting 3 to 2 PPQ', () => {
+    const { source, target, copied } = fixture(); source.ppq = 3; target.ppq = 2;
+    Object.assign(source.regions[0], { start: 9, length: 1, offset: 1 });
+    Object.assign(source.regions[1], { start: 10, length: 2, offset: 1 });
+    source.patterns[0].notes = [newNote(0, 60, 1), newNote(1, 62, 2), newNote(1, 65, 2), newNote(3, 60, 0)];
     const plan = planRegionPaste(target, copied(), 60, 'target-0', 8);
-    expect(plan.regions.map(region => [region.start, region.length, region.offset])).toEqual([[60, 180, 15], [120, 240, 30]]);
-    expect(plan.patterns[1].notes.map(note => [note.tick, note.duration])).toEqual([[30.125, .125], [600, 0]]);
+    expect(plan.regions.map(region => [region.start, region.length, region.offset])).toEqual([[60, 1, 1], [61, 1, 1]]);
+    expect(plan.patterns[1].notes.map(note => [note.midi, note.tick, note.duration])).toEqual([
+      [60, 0, 1], [62, 1, 1], [65, 1, 1], [60, 2, 0],
+    ]);
+  });
+
+  it('rejects the entire paste when a later occupied row would land on an audio track', () => {
+    const { target, copied } = fixture();
+    target.tracks[2].kind = 'audio';
+    expect(() => planRegionPaste(target, copied(), 0, 'target-0', 8)).toThrow('音符片段只能粘贴到音符轨道');
   });
 
   it('adds tail rows including their gap with original names/mix/Delay, new ownership, and only those row defaults', () => {
@@ -213,10 +223,17 @@ describe('region clipboard rejection and capacity boundaries', () => {
     expect(() => planRegionPaste(target, clipboard, 0, 'target-0', 8)).toThrow(); expect({ target, clipboard }).toEqual(before); expect(allocated).not.toHaveBeenCalled();
   });
 
-  it.each(['pattern-short', 'region-short', 'offset-overflow', 'note-overflow'] as const)('rejects converted %s instead of clamping the musical timing', invalid => {
+  it('keeps source and placement lengths at least one tick after downscaling', () => {
+    const { source, target, copied } = fixture(); source.ppq = 960; target.ppq = 240;
+    source.patterns[0].length = 1;
+    source.regions[1].length = 1;
+    const plan = planRegionPaste(target, copied(), 0, 'target-0', 8);
+    expect(plan.patterns[1].length).toBe(1);
+    expect(plan.regions[1].length).toBe(1);
+  });
+
+  it.each(['offset-overflow', 'note-overflow'] as const)('rejects converted %s instead of clamping the musical timing', invalid => {
     const { source, target, copied } = fixture();
-    if (invalid.endsWith('short')) { source.ppq = 960; target.ppq = 480; }
-    if (invalid === 'pattern-short') source.patterns[0].length = 1; if (invalid === 'region-short') source.regions[1].length = 1;
     if (invalid === 'offset-overflow') source.regions[1].offset = 1e12; if (invalid === 'note-overflow') source.patterns[0].notes[1].duration = 1e12;
     const clipboard = copied(), allocated = vi.spyOn(crypto, 'randomUUID'); expect(() => planRegionPaste(target, clipboard, 0, 'target-0', 8)).toThrow('工程范围'); expect(allocated).not.toHaveBeenCalled();
   });

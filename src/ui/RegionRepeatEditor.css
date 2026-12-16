@@ -1,0 +1,8 @@
+.repeat-options {
+  display:grid;
+  grid-template-columns:minmax(68px,.6fr) minmax(135px,1.3fr) minmax(120px,1fr);
+  gap:12px;
+}
+.repeat-options label { display:grid; gap:6px; min-width:0; font-size:12px; }
+.repeat-options input,.repeat-options select { min-width:0; width:100%; height:32px; }
+@media (max-width:430px) { .repeat-options { grid-template-columns:1fr; gap:8px; } }

@@ -46,3 +46,6 @@ try{
  report.progress=await page.evaluate(()=>window.__audioProbe.progress);assert(report.progress.some(e=>e.phase==='cache'));check('Real repeat import reads local analysis cache');assert.deepEqual(report.rendererErrors,[]);report.status='passed';
 }catch(error){report.status='failed';report.error=error.stack??String(error);console.error(report.error);if(page)await page.screenshot({path:path.join(root,'failure.png')}).catch(()=>{});process.exitCode=1;}
 finally{if(desktop){await desktop.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().forEach(w=>w.destroy())).catch(()=>{});await desktop.close().catch(()=>{});}report.finishedAt=new Date().toISOString();await writeFile(path.join(root,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({status:report.status,report:path.join(root,'report.json')}));}
+
+
+

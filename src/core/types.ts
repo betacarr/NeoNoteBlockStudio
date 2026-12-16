@@ -6,6 +6,8 @@ export interface DrumPreset { id: string; name: string; mappings: DrumMapping[] 
 export interface StoredMidiEvent { id: string; tick: number; order: number; sourceTrack?: number; event: MidiEvent }
 export interface Note {
   id: string;
+  /** Non-destructive audition flag; original velocity remains editable. */
+  muted?: boolean;
   tick: number;
   duration: number;
   midi: number;
@@ -14,33 +16,45 @@ export interface Note {
   detune: number;
   height: number;
   instrumentId?: InstrumentId;
+  sourceProgram?: number;
   midiSource?: { onOrder: number; offOrder: number; releaseVelocity: number; offSourceTrack?: number };
 }
 export interface Pattern { id: string; name: string; length: number; notes: Note[]; midiEvents?: StoredMidiEvent[] }
+export type BackendId = 'minecraft' | 'soundfont';
+export interface Marker { id:string; tick:number; name:string; color?:string }
+export interface Section { id:string; start:number; length:number; name:string; kind?:'intro'|'verse'|'chorus'|'bridge'|'outro'|'custom'; color?:string }
 export interface Region {
+  name?: string; color?: string;
+  /** Local arrangement state; never mutes another use of the same pattern. */
+  muted?: boolean;
   id: string; trackId: string; patternId: string;
   start: number; length: number; offset: number; loop: boolean;
   /** Split playback borders own expression messages on their right side only. */
   midiEndExclusive?: boolean;
-  /** Chord positions use the same unrolled source ticks as the region offset. */
+  /** Chord positions share the region offset's unrolled source coordinates. */
   chords?: import('./chord-track').ChordRange[];
 }
+/** Missing in older projects: echo width is added to the dry pan.
+ * Independent orders are wet taps only, not the original dry onset. */
+export type DelayPanMode = 'relative' | 'left-right' | 'right-left' | 'center-left' | 'center-right';
 export interface DelayEffect {
   enabled: boolean;
   mode: 'gate' | 'tail';
   timeUnit: 'beats' | 'seconds';
   interval: number; feedback: number; wet: number;
   panAmount?: number;
+  panMode?: DelayPanMode;
   attack: number; decay: number; sustain: number; release: number;
   releaseOffset: number; tail: number;
 }
 export interface Track {
+  monitor?: { backend:BackendId; soundfontId?:string; bank?:number; program?:number };
   kind?: 'notes' | 'audio';
   parentTrackId?: string;
   audioGroup?: { sourceClipId: string; collapsed: boolean };
   id: string; name: string; color: string; instrumentId: InstrumentId;
   volume: number; pan: number; muted: boolean; solo: boolean; locked: boolean;
-  midiChannel?: number; sourceMidiTrack?: number;
+  midiChannel?: number; sourceMidiTrack?: number; sourceProgram?: number;
   delay?: DelayEffect;
   drumPresetId?: string;
 }
@@ -64,31 +78,35 @@ export interface AudioClip {
 export interface Asset { id: string; name: string; mime: string; data?: string; path?: string; sha1?: string; audioFile?: AudioFileAsset }
 export interface Tempo { tick: number; bpm: number }
 export interface TimeSignature { tick: number; numerator: number; denominator: number; metronome?: number; thirtyseconds?: number }
+/** PPQ and all stored musical positions, offsets and spans use integer MIDI ticks. */
 export interface Project {
+  arrangementTrackGroups?: { id: string; name: string; collapsed: boolean; trackIds: string[] }[];
   format: 'nbsx'; version: 2; id: string; name: string; author: string; description: string;
   createdAt: string; modifiedAt: string; ppq: number;
   tempos: Tempo[]; timeSignatures: TimeSignature[];
   tracks: Track[]; patterns: Pattern[]; regions: Region[];
   /** Musical locators saved with the project; enabling playback is a transport action. */
   cycle?: { start: number; end: number; enabled: boolean };
+  markers?: Marker[];
+  sections?: Section[];
   audioClips?: AudioClip[];
   chordTrack?: import('./chord-track').ChordTrackGroup[];
   instruments: Instrument[]; assets: Asset[];
   drumPresets?: DrumPreset[];
   audioWorkspace?: import('./audio-assist').AudioWorkspace;
-  audio: { profileId: string; sampleRate: number; masterGain: number; directional: boolean; mode: 'vanilla' | 'studio'; previewEngine?: 'native' | 'web' };
+  audio: { previewBackend?: BackendId; profileId: string; sampleRate: number; masterGain: number; directional: boolean; mode: 'vanilla' | 'studio'; previewEngine?: 'native' | 'web' };
   reference?: { assetId: string; startTick: number; gain: number };
   provenance?: { kind: 'midi' | 'nbs' | 'flp'; filename: string; metadata: Record<string, unknown> };
   midi?: { schema: 1; format: 0 | 1; sourceAssetId: string; sourceTrackNames?: string[]; conductor: StoredMidiEvent[] };
 }
 export interface FlatNote extends Note {
   trackId: string; regionId: string; patternId: string; absoluteTick: number; gain: number; effectivePan: number; effectiveInstrument: InstrumentId;
-  delaySource?: { noteId: string; occurrenceTick: number; tap: number; factor: number };
+  delaySource?: { noteId: string; occurrenceTick: number; tap: number; factor: number; independentPan?: number };
   drumSource?: { noteId: string; occurrenceTick: number; offsetBeats: number; triggerTick: number };
 }
 export interface Diagnostic { severity: 'info' | 'warning' | 'error'; code: string; message: string; noteId?: string }
 export type ShortcutPreset = 'fl' | 'logic' | 'nbs';
-export interface Preferences { preset: ShortcutPreset; snap: number; noteLength: number; shortcuts: Record<string, string>; showMixer: boolean; metronome?: boolean; showLibrary: boolean; showInspector: boolean; appearance: 'classic' | 'liquid-glass' | 'native-glass'; glassQuality?: 'auto' | 'solid' }
+export interface Preferences { preset: ShortcutPreset; snap: number; noteLength: number; shortcuts: Record<string, string>; showMixer: boolean; metronome?: boolean; showLibrary: boolean; showInspector: boolean; appearance: 'classic' | 'liquid-glass'; glassQuality?: 'auto' | 'solid' }
 export interface AudioProfile {
   id: string; name: string; versions: string; backend: string;
   status: 'unverified' | 'code-reviewed' | 'partially-measured' | 'game-measured';
@@ -105,9 +123,10 @@ export interface SampleLibrary {
   soundEvents?: Record<string, { event: string; path: string; volume: number; pitch: number; attenuationDistance: number }>;
   samples: Record<string, { name: string; bytes: Uint8Array; sha1: string }>;
 }
+export interface RecentProject { path: string; openedAt: number }
+
 export interface DesktopAPI {
-  nativeGlassSupported?: () => Promise<boolean>;
-  setNativeGlass?: (bounds: { x: number; y: number; width: number; height: number } | null) => Promise<boolean>;
+  agent?: import('../agent/protocol').AgentDesktop;
   audioModelStatus?: () => Promise<import('./audio-assist').AudioModelStatus>;
   downloadAudioModel?: (request: { id: string; confirmed: true }) => Promise<import('./audio-assist').AudioModelStatus>;
   cancelAudioModel?: (id: string) => Promise<boolean>;
@@ -125,6 +144,15 @@ export interface DesktopAPI {
   openLogsFolder?: () => Promise<boolean>;
   onDiagnosticRequest?: (callback: (requestId: string) => void) => () => void;
   openFile: (kind: 'project' | 'reference' | 'sample') => Promise<{ path: string; name: string; bytes: Uint8Array } | null>;
+  enterWorkspace?: () => Promise<void>;
+  copyCommunityNumber?: () => Promise<void>;
+  copyAgentTarget?: (text: string) => Promise<void>;
+  recentProjects?: {
+    list(): Promise<RecentProject[]>;
+    remember(path: string): Promise<RecentProject[]>;
+    forget(path: string): Promise<RecentProject[]>;
+    open(path: string): Promise<{ path: string; name: string; bytes: Uint8Array }>;
+  };
   openDroppedProject?: (file: File) => Promise<{ path: string; name: string; bytes: Uint8Array } | null>;
   inspectFlpSamples: (sourcePath: string, samples: { id: number; path: string }[]) => Promise<Record<number, { sha256: string; path: string }>>;
   saveFile: (name: string, bytes: Uint8Array, path?: string) => Promise<string | null>;

@@ -1,18 +1,30 @@
 {
   "name": "neo-noteblock-studio",
-  "version": "0.1.60",
+  "version": "0.2.0",
   "private": true,
+  "workspaces": ["tools/neonbs-cli", "tools/neonbs-mcp"],
   "description": "A MIDI-first desktop note block workstation with NBSX projects and NBS interoperability.",
   "type": "module",
   "main": "dist-electron/main.cjs",
   "scripts": {
-    "postinstall": "node scripts/install-electron.mjs",
+    "postinstall": "node scripts/prepare-node-gyp.mjs && node scripts/install-electron.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build && node scripts/build-electron.mjs",
+    "build": "tsc --noEmit && vite build && node scripts/build-electron.mjs && npm run build:agent",
+    "build:agent": "node scripts/build-agent-tools.mjs",
     "build:electron": "node scripts/build-electron.mjs",
     "test": "vitest run",
     "test:desktop": "node scripts/smoke-desktop.mjs",
+    "test:startup": "node scripts/smoke-desktop.mjs --cold",
+    "test:scroll": "node scripts/smoke-arrangement-scroll.mjs",
+    "test:metronome": "node scripts/smoke-metronome.mjs",
+    "test:cycle": "node scripts/smoke-cycle.mjs",
+    "test:obsidian": "node scripts/smoke-obsidian.mjs",
+    "test:agent": "node scripts/smoke-agent.mjs",
+    "test:agent-project": "node scripts/smoke-agent-project.mjs",
+    "test:activity": "node scripts/smoke-agent-activity.mjs",
+    "test:tempo": "node scripts/smoke-smart-tempo.mjs",
+    "test:audio-dialogs": "node scripts/smoke-audio-task-dialogs.mjs",
     "test:lifecycle": "node scripts/smoke-file-lifecycle.mjs",
     "start": "electron .",
     "package:win": "npm run build && electron-builder --win --x64 --publish never && node scripts/check-release.mjs",
@@ -37,7 +49,8 @@
     "koffi": "3.3.3",
     "midi-file": "1.2.4",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "spessasynth_core": "4.4.13"
   },
   "devDependencies": {
     "@nbsjs/core": "6.1.0",
@@ -49,9 +62,15 @@
     "electron-builder": "26.15.3",
     "esbuild": "latest",
     "playwright": "1.64.1",
+    "postcss": "8.5.31",
     "typescript": "7.0.2",
     "vite": "8.3.5",
     "vitest": "5.0.5"
+  },
+  "overrides": {
+    "tar": "8.1.5",
+    "minimatch@>=7": "11.0.11",
+    "@electron/asar": "4.3.4"
   },
   "build": {
     "appId": "studio.exnoteblock.desktop",
@@ -65,6 +84,9 @@
       "!**/*.map",
       "!**/__pycache__/**",
       "!**/*.pyc",
+      "third_party/agent-audio/**/*",
+      "!node_modules/spessasynth_core/**/*",
+      "!node_modules/stb-vorbis/**/*",
       "third_party/flp2nbs/LICENSE",
       "third_party/flp2nbs/NOTICE.txt",
       "third_party/noteblockstudio-glass/LICENSE",
@@ -86,13 +108,6 @@
       "third_party/minecraft-samples/NOTICE.md",
       "third_party/minecraft-samples/manifest.json"
     ],
-    "asarUnpack": [
-      "node_modules/koffi/**/*",
-      "dist-electron/java/**/*",
-      "dist-electron/*.py",
-      "dist-electron/mega_roformer/**/*",
-      "dist-electron/smart-tempo-model.json"
-    ],
     "extraResources": [
       {
         "from": "scripts",
@@ -104,7 +119,16 @@
           "setup-smart-tempo.py",
           "smart-tempo-model.json"
         ]
-      }
+      },
+      { "from": "tools/neonbs-mcp/dist", "to": "agent-tools/neonbs-mcp" },
+      { "from": "tools/neonbs-cli/dist", "to": "agent-tools/neonbs-cli" }
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**/*",
+      "dist-electron/java/**/*",
+      "dist-electron/*.py",
+      "dist-electron/mega_roformer/**/*",
+      "dist-electron/smart-tempo-model.json"
     ],
     "electronDist": "node_modules/electron/dist",
     "win": {

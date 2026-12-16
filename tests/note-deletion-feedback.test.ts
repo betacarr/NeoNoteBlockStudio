@@ -1,3 +1,4 @@
+import { canvasTokens } from '../src/ui/canvas-tokens';
 import { describe, expect, it } from 'vitest';
 import { newNote } from '../src/core/project';
 import { NoteDeletionFeedback, NOTE_DELETION_DURATION, NOTE_DELETION_LIMIT, deletionFeedbackCandidates } from '../src/ui/note-deletion-feedback';
@@ -9,7 +10,7 @@ describe('bounded visual note deletion feedback', () => {
     const selected=new Set(['999']);
     const candidates=deletionFeedbackCandidates(notes,selected,'#123456');
     expect(candidates).toHaveLength(NOTE_DELETION_LIMIT);
-    expect(candidates[0]).toMatchObject({note:{id:'999'},color:'#e3f5eb'});
+    expect(candidates[0]).toMatchObject({note:{id:'999'},color:canvasTokens().accent});
     expect(new Set(candidates.map(item=>item.note.id)).size).toBe(NOTE_DELETION_LIMIT);
     const remaining=new Set(notes.slice(0,-1).map(note=>note.id));
     const queue=new NoteDeletionFeedback(); queue.enqueue(candidates.filter(item=>!remaining.has(item.note.id)),0,false);

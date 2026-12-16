@@ -53,4 +53,12 @@ describe('smart audio tempo', () => {
     expect(planAudioTempo(project, 0, changing, 'adapt', false, true).tempos).toEqual([{ tick: 0, bpm: 96 }]);
     expect(visibleFirstBeat({ ...changing, offsetSeconds: .6 })).toBeUndefined();
   });
+
+  it('aligns a pickup using the closest integer audio start at an odd PPQ', () => {
+    const project = createProject();
+    project.ppq = 481;
+    const plan = planAudioTempo(project, 0, clip, 'auto');
+    const timing = createTempoMap({ ...project, tempos: plan.tempos! });
+    expect(plan.start).toBe(Math.round(timing.tick(timing.seconds(plan.anchor!) - clip.tempoAnalysis.firstBeatSeconds)));
+  });
 });

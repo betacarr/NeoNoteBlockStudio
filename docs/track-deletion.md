@@ -1,4 +1,4 @@
-# 删除轨道
+# 删除轨道（本分支开发版）
 
 轨道列表顶部有常驻“删除”按钮，作用于高亮轨道；右键任意轨道头也能打开带轨道名称的菜单。普通音符轨、鼓组轨、音频轨、分轨子轨都可直接删除。分轨组菜单明确写出“删除分轨组及 N 条子轨”，同时删除全部子轨及片段；有锁定子轨时整组拒绝删除，不发生部分删除。
 
@@ -6,8 +6,19 @@
 
 删除是一个可撤销事务，恢复轨道、内容、混音状态、鼓组预置引用、父子关系与音频资源引用。共享预置、音色定义、工程资产和磁盘音频不随删轨自动清除。最后一条轨道可以删除，留下空编曲区，并可通过“添加轨道”或撤销继续工作。不额外弹确认框。
 
+删除后保留仍存在的音符片段选区和主片段。主片段已删除时，优先从选区内可见的轨道选最近的一条，同距离优先下一条；只剩隐藏成员时仍保留其选择。原选区已删空时，选择最近的可见轨道和该轨第一个片段。筛选没有剩余结果时，保留筛选并选择最近的存活轨道。撤销恢复删除前的选择，包括音频片段选择，重做恢复删除后的选择。
+
 播放中删组时停止被删除的音频源，保留其他轨道播放；删空播放内容时停止传输并同步播放按钮，防止旧声音/状态悬挂。参考音频仍存在时保持其独立播放逻辑。
 
-此前底层已有删除及撤销，但轨道头缺少统一入口，音频头还错误地打开片段菜单。此次还修复了右键聚焦触发自动滚动、进而误命中邻轨的风险：右键目标在滚动前确定，并显式传递轨道 ID；菜单在工程变化时失效。
+## 修改规则与验证
 
-验证：`scripts/smoke-track-delete.mjs` 用隔离隐藏实例检查全部轨道类型、组、锁定、键盘和输入框、实际播放输出、撤销/重做、最后轨道、保存重开及原音频字节保持不变。`tests/app-track-management.test.ts` 使用真实 App 回调和历史栈验证整组恢复；`tests/track-delete-audio.test.ts` 验证纯模型层的组原子性与资源保留。现场平台为 Windows Electron。
+| 要追踪的部分 | 入口 |
+| --- | --- |
+| 工具栏、轨道头菜单、按键与焦点 | [Arrangement](../src/ui/Arrangement.tsx) 传出明确的轨道 ID。[App](../src/ui/App.tsx) 的 `deleteCurrentTrack` 也接收检查器、轨道菜单和快捷键操作。 |
+| 命令和撤销事务 | [executeTrackDelete](../src/core/track-delete-command.ts) 在输入提交后取得最新目标，校验有效性，再提交并更新选区。[编辑历史](../src/core/edit-history.ts) 与其它编辑操作共用。 |
+| 分组、锁定、片段及资源 | 修改 [track-management](../src/core/track-management.ts) 的 `trackDeleteScope` 和 `planDelete`。预检 `inspectTrackDelete` 和修改 `deleteTrack` 共用同一删除计划。 |
+| 删除后的选择 | [selectionAfterTrackDelete](../src/core/editor-selection.ts) 决定存活主片段和相邻轨道。 |
+| 模型与命令测试 | [分轨组与锁定模型测试](../tests/track-delete-audio.test.ts)、[编辑命令与真实历史测试](../tests/app-track-management.test.ts)。 |
+| 实际桌面验收 | [Electron 删轨脚本](../scripts/smoke-track-delete.mjs)；运行命令、前置条件和四组场景的断言见 [验证入口](verification.md#开发者验证入口)。 |
+
+历史版本的单轨操作见 [0.1.48 轨道整理](track-management.md)。

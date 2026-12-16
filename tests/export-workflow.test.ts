@@ -4,6 +4,7 @@ import { fromArrayBuffer } from '@nbsjs/core';
 import { describe, expect, it, vi } from 'vitest';
 import { createProject, newNote } from '../src/core/project';
 import { exportNbs } from '../src/core/nbs';
+import { createDefaultDelay } from '../src/core/delay';
 import { exportMidi } from '../src/core/midi';
 import { nbsExportTiming, type NbsTempoPreset } from '../src/core/nbs-export-timing';
 import { isCurrentExport, syncExportOwner, type ExportContext, type ExportOptions, type ExportOwner, type ExportTicket, type PreparedExport } from '../src/ui/export-context';
@@ -47,6 +48,7 @@ function fixture(format: ExportOptions['format'] = 'wav', nativeAudio = false) {
       ensurePreviewSamples: vi.fn(async () => 20),
       syncExportOwner, isCurrentExport, setPrepared, setBusy, setMessage, setModal, setExportError, prepared: state.prepared,
       setExportFormat: (value: ExportOptions['format']) => { state.options.format = value; },
+      setNbsEchoLayers: (value: boolean) => { state.options.nbsEchoLayers = value; },
       setNbsVersion: (value: 4 | 5 | 6) => { state.options.nbsVersion = value; }, setNbsTempoPreset: (value: NbsTempoPreset) => { state.options.nbsTempoPreset = value; },
       setNativeAudio: (value: boolean) => { state.options.nativeAudio = value; }, exportNbs: nbsWriter, exportMidi: midiWriter, nbsExportTiming, download, engine, window: { desktop: environment.desktop ? { renderNative, saveFile } : undefined } };
     return Function(...Object.keys(scope), code + '\nreturn {changeExportOptions,openExport,prepareExport,finishExport};')(...Object.values(scope)) as {
@@ -146,6 +148,34 @@ describe('Single-click asynchronous export ownership', () => {
 });
 
 describe('Automatic NBS presets, exact saved output and draft boundaries', () => {
+  it('invalidates stale output for a quick compact / layered / compact toggle', async () => {
+    const t = fixture('nbs');
+    const pending = t.functions().finishExport();
+    t.functions().changeExportOptions({ nbsEchoLayers: true });
+    t.functions().changeExportOptions({ nbsEchoLayers: false });
+    await pending;
+    expect(t.saveFile).not.toHaveBeenCalled();
+    expect(t.state.prepared).toBeUndefined();
+  });
+  it('applies the checkbox to this export only, never reusing old bytes in an otherwise identical dialog', async () => {
+    const t = fixture('nbs');
+    t.project.tracks[0].delay = { ...createDefaultDelay(), enabled: true, mode: 'tail', tail: 1 };
+    t.saveFile.mockResolvedValue(null);
+    t.functions().changeExportOptions({ nbsEchoLayers: true });
+    await t.functions().finishExport();
+    const first = t.state.prepared!;
+    expect(t.nbsWriter).toHaveBeenCalledExactlyOnceWith(t.project, 5, 'bpm-7.5', { separateEchoLayers:true });
+    expect(readNbs(first.bytes).song.layers.all).toHaveLength(3);
+    t.functions().changeExportOptions({ nbsEchoLayers: false });
+    expect(t.state.prepared).toBeUndefined();
+    await t.functions().finishExport();
+    expect(readNbs(t.state.prepared!.bytes).song.layers.all).toHaveLength(1);
+    t.functions().changeExportOptions({ nbsEchoLayers: true });
+    t.modalRef.current = null; t.render();
+    t.functions().openExport(); t.render();
+    expect(t.state.options.nbsEchoLayers).toBe(false);
+    expect(isCurrentExport(t.exportOwner.current, first)).toBe(false);
+  });
   it.each([4, 5, 6] as const)('one click writes default BPM/7.5 v%s NBS and preserves the complete source', async version => {
     const test = fixture('nbs'), before = structuredClone(test.project); test.functions().changeExportOptions({ nbsVersion: version }); await test.functions().finishExport();
     const output = test.state.prepared!;
@@ -281,7 +311,7 @@ describe('Automatic NBS presets, exact saved output and draft boundaries', () =>
     { preset: 'bpm-5' as const, ticks: [1, 1, 3] },
   ])('floors non-divisible source positions on the fixed $preset grid without an automatic multiplier', async ({ preset, ticks }) => {
     const test = fixture('nbs'); test.functions().changeExportOptions({ nbsTempoPreset: preset });
-    test.project.patterns[0].notes = [59.999, 60, 130].map((tick, index) => newNote(tick, 66 + index, 1)); const before = structuredClone(test.project);
+    test.project.patterns[0].notes = [59, 60, 130].map((tick, index) => newNote(tick, 66 + index, 1)); const before = structuredClone(test.project);
     await test.functions().finishExport(); const actual = readNbs(test.state.prepared!.bytes);
     expect(actual.music.map(note => [note.tick, note.key])).toEqual(ticks.map((tick, index) => [tick, 45 + index])); expect(actual.song.getTempo()).toBe(preset === 'bpm-7.5' ? 16 : 24);
     expect(actual.functions).toEqual([]); expect(test.saveFile).toHaveBeenCalledOnce(); expect(test.project).toEqual(before);

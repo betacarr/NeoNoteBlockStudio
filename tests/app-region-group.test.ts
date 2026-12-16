@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -82,6 +83,7 @@ function fixture() {
   const state = { selectedTrack: 'track-0', selectedRegion: 'region-0', selectedRegions: new Set(['region-0']), selectedNotes: new Set(['note-0']), focus: 'arrangement' as EditorSelection['focus'], instrumentFilter: '', dirty: false, revision: 0, message: '' };
   const selectedRegionsRef = { current: state.selectedRegions }, instrumentFilterRef = { current: '' }, clipboard = { current: undefined as NoteClipboard | undefined };
   const liveNumberContext = { current: 'current' }, finishHeld = { current: vi.fn() }, finishNumberDraft = vi.fn(() => true);
+  const nbsTicket = { current: 2 }, setNbsImport = vi.fn();
   const engine = { loadProjectSamples: vi.fn(async () => {}) }, stop = vi.fn();
   function render() {
     const project = projectRef.current, resolved = resolveEditorSelection(project, { trackId: state.selectedTrack, regionId: state.selectedRegion, noteIds: [...state.selectedNotes], focus: state.focus });
@@ -99,14 +101,14 @@ function fixture() {
       meterMap: createMeterMap(project), preferences: { snap: 16 }, editorDocumentKey: 1, engine, finishNumberDraft,
       numberContext: 'current', liveNumberContext, inspectorBeatTicks, noteTimingError, regionLengthError, numberDrafts: { current: new Set<string>() }, setHasNumberDraft: vi.fn(), flushActiveNumberInput: vi.fn(() => true),
       liveDelayContext: { current: 'delay' }, delayContext: 'delay', playbackMode: 'realtime', finishHeld, stop,
-      flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setEditorDocumentKey: vi.fn(), setPianoViewRequest: vi.fn(),
+      nbsTicket, setNbsImport, flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setEditorDocumentKey: vi.fn(), setPianoViewRequest: vi.fn(),
       library: undefined, setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(), window: {},
     };
-    const api = Function(...Object.keys(scope), `${code}\nreturn {selectionSnapshot,restoreSelection,selectRegion,selectRegionGroup,selectTrack,selectAllInEditor,filterInstruments,changeRegionGroup,changeRegion,trimCurrentRegion,renameCurrentRegion,commitRegionLength,commit,undo,redo,duplicate,duplicateCurrentRegion,deleteSelection,copyNotes,cutNotes,pasteNotes,addTrack,createRegion,adopt,regionGroupProblem,regionSplitProblem};`)(...Object.values(scope)) as Commands;
+    const api = appCallback(scope, `${code}\nreturn {selectionSnapshot,restoreSelection,selectRegion,selectRegionGroup,selectTrack,selectAllInEditor,filterInstruments,changeRegionGroup,changeRegion,trimCurrentRegion,renameCurrentRegion,commitRegionLength,commit,undo,redo,duplicate,duplicateCurrentRegion,deleteSelection,copyNotes,cutNotes,pasteNotes,addTrack,createRegion,adopt,regionGroupProblem,regionSplitProblem};`) as Commands;
     const groupIssue = api.regionGroupProblem(project, state.selectedRegions, state.instrumentFilter);
     const visible = new Set(filterTracks(project.tracks, state.instrumentFilter).map(track => track.id));
     const uiScope = { ...scope, ...api, element, CommitNumberInput: NumberInput, CommitTextInput: NumberInput, Copy: () => null, Repeat: () => null,
-      regionGroupIssue: groupIssue, regionSplitIssue: api.regionSplitProblem(project, state.selectedRegions, state.instrumentFilter, scope.positionRef.current), regionCopyIssue: api.regionGroupProblem(project, state.selectedRegions, state.instrumentFilter, true),
+      selectedRegionGeometry:project.regions.filter(r=>state.selectedRegions.has(r.id)), regionGroupIssue: groupIssue, regionSplitIssue: api.regionSplitProblem(project, state.selectedRegions, state.instrumentFilter, scope.positionRef.current), regionCopyIssue: api.regionGroupProblem(project, state.selectedRegions, state.instrumentFilter, true),
       lastClipboardKind: { current: clipboard.current ? 'notes' : undefined }, canPasteRegionSelection: false,
       canEditSelection: state.focus === 'piano' && canEditSelectedNotes(track, pattern, state.selectedNotes),
       visibleRegionIds: new Set(project.regions.filter(region => visible.has(region.trackId)).map(region => region.id)), bindings: {} };
@@ -117,7 +119,7 @@ function fixture() {
   }
   const group = (ids = ['region-0', 'region-1'], primary = 'region-1') => render().selectRegionGroup(new Set(ids), primary);
   const setFilter = (value: string) => render().filterInstruments(value);
-  return { initial, before, projectRef, savedSnapshot, numberEditOwner, history, future, state, selectedRegionsRef, instrumentFilterRef, clipboard, finishNumberDraft, finishHeld, stop, engine, liveNumberContext, render, group, setFilter };
+  return { initial, before, projectRef, nbsTicket, setNbsImport, savedSnapshot, numberEditOwner, history, future, state, selectedRegionsRef, instrumentFilterRef, clipboard, finishNumberDraft, finishHeld, stop, engine, liveNumberContext, render, group, setFilter };
 }
 const normalized = (project: Project) => { const copy = structuredClone(project); delete (copy as Partial<Project>).modifiedAt; return copy; };
 const roundtrip = (project: Project) => expect(normalized(openNbsx(saveNbsx(project)))).toEqual(normalized(project));
@@ -165,12 +167,25 @@ describe('App arrangement group selection and historical ownership', () => {
   it('rejects hidden/locked selections as one unit, preserves redo, and clearing the view filter keeps the source and selection', () => {
     const t = fixture(); t.group(); t.render().commit('metadata', p => { p.name = 'Changed'; }); t.render().undo(); const redo = t.future.current;
     t.setFilter('harp'); const selected = new Set(t.state.selectedRegions), before = t.projectRef.current;
-    for (const command of [() => t.render().duplicateCurrentRegion(), () => t.render().deleteSelection(), () => t.render().changeRegionGroup(gridMove)]) command();
+    // View changes normally prune hidden clips in a layout effect. These
+    // imperative callbacks may still receive a stale mixed request; each
+    // command must refuse independently, with no partial delete or lost redo.
+    for (const command of [() => t.render().duplicateCurrentRegion(), () => t.render().deleteSelection(), () => t.render().changeRegionGroup(gridMove)]) {
+      t.state.message = '';
+      command();
+      expect(t.projectRef.current).toBe(before); expect(t.future.current).toBe(redo);
+      expect(t.state.message).toContain('隐藏'); expect(t.state.selectedRegions).toEqual(selected);
+    }
     expect(t.projectRef.current).toBe(before); expect(t.future.current).toBe(redo); expect(t.state.message).toContain('隐藏'); expect(t.state.selectedRegions).toEqual(selected);
     expect(t.render().control('duplicate').props.disabled).toBe(true);
     t.setFilter(''); expect(t.projectRef.current).toBe(before); expect(t.state.selectedRegions).toEqual(selected); expect(t.future.current).toBe(redo);
-    t.group(['region-0', 'region-3'], 'region-0'); t.render().duplicateCurrentRegion(); t.render().deleteSelection();
-    expect(t.state.message).toContain('锁定'); expect(t.projectRef.current).toBe(before); expect(t.future.current).toBe(redo);
+    t.group(['region-0', 'region-3'], 'region-0');
+    for (const command of [() => t.render().duplicateCurrentRegion(), () => t.render().deleteSelection()]) {
+      t.state.message = '';
+      command();
+      expect(t.state.message).toContain('锁定'); expect(t.projectRef.current).toBe(before); expect(t.future.current).toBe(redo);
+      expect(t.state.selectedRegions).toEqual(new Set(['region-0','region-3']));
+    }
   });
 
   it('rejects an invalid or locked destination atomically and leaves a true same-position move out of history', () => {
@@ -191,7 +206,7 @@ describe('App batch commands, context menus and complete-project persistence', (
     expect(t.state.selectedRegions).toEqual(new Set(copies.map(item => item.id))); expect(t.state.selectedRegion).toBe(copies[1].id); expect(t.state.selectedTrack).toBe('track-1');
     const [a, b] = copies.map(item => next.patterns.find(pattern => pattern.id === item.patternId)!);
     expect(a.id).not.toBe(b.id); expect(a.id).not.toBe('pattern-0'); expect(a.notes[0].id).not.toBe(b.notes[0].id);
-    expect(a.notes[0]).toMatchObject({ tick: 60, duration: 91.5, midi: 60, velocity: .73, pan: -.25, detune: 9.125, height: .5, midiSource: original.patterns[0].notes[0].midiSource });
+    expect(a.notes[0]).toMatchObject({ tick: 60, duration: 92, midi: 60, velocity: .73, pan: -.25, detune: 9.125, height: .5, midiSource: original.patterns[0].notes[0].midiSource });
     expect(a.midiEvents![0].id).not.toBe(b.midiEvents![0].id); expect(a.midiEvents![0].event).toEqual(original.patterns[0].midiEvents![0].event);
     const messageA = a.midiEvents![0].event, messageB = b.midiEvents![0].event;
     expect(messageA).not.toBe(original.patterns[0].midiEvents![0].event);
@@ -270,6 +285,7 @@ describe('App batch commands, context menus and complete-project persistence', (
     const oldTrackCount = t.projectRef.current.tracks.length;
     t.render().addTrack(); const added = t.projectRef.current.regions.at(-1)!; expect(t.projectRef.current.tracks).toHaveLength(oldTrackCount + 1); expect(added.id).not.toBe(created.id); expect(t.state.selectedRegions).toEqual(new Set([added.id])); expect(t.state.selectedTrack).toBe(added.trackId);
     const replacement = createProject('Opened'); t.render().adopt(replacement);
+    expect(t.nbsTicket.current).toBe(3); expect(t.setNbsImport).toHaveBeenCalledWith(undefined);
     expect(t.state.selectedRegions).toEqual(new Set([replacement.regions[0].id])); expect(t.state.selectedRegion).toBe(replacement.regions[0].id); expect(t.state.instrumentFilter).toBe(''); expect(t.history.current).toEqual([]); expect(t.future.current).toEqual([]);
   });
 });

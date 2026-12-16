@@ -4,7 +4,7 @@ import { unzipSync, zipSync } from 'fflate';
 import { parseMidi, type MidiEvent } from 'midi-file';
 import { saveNbsx, openNbsx } from '../src/core/container';
 import { importMidi, exportMidi, originalMidi } from '../src/core/midi';
-import { duplicateRegion, flattenNotes, validateProject } from '../src/core/project';
+import { createProject, duplicateRegion, flattenNotes, validateProject } from '../src/core/project';
 import { smf, expressionFixture, programChangeFixture, midiEnd as end } from './fixtures/midi';
 import { exportNbs } from '../src/core/nbs';
 function absolute(bytes: Uint8Array): (MidiEvent & { tick: number; track: number })[] {
@@ -78,6 +78,32 @@ describe('MIDI source fidelity and editable arrangement', () => {
     expect(() => importMidi(smf([[255,255,255,255,0,255,47,0]],0),'vlq.mid')).toThrow('四字节');
     const zeroPpq = complete.slice(); zeroPpq[12] = zeroPpq[13] = 0; expect(() => importMidi(zeroPpq,'zero-ppq.mid')).toThrow('分辨率');
     expect(() => importMidi(smf([end],2),'independent.mid')).toThrow('独立乐段');
+  });
+  it('preserves odd source PPQ and MIDI ticks while covering a fractional bar line', () => {
+    const source = smf([[0,255,88,4,3,3,24,8, 0,144,60,90, 1,128,60,30, ...end]], 0);
+    source.set([0, 1], 12);
+    const { project } = importMidi(source, 'odd-ppq.mid');
+    expect(project.ppq).toBe(1);
+    expect(project.patterns[0].length).toBe(2);
+    expect(project.regions[0].length).toBe(2);
+    const { bytes } = exportMidi(openNbsx(saveNbsx(project)));
+    expect(parseMidi(bytes).header.ticksPerBeat).toBe(1);
+    expect(absolute(bytes).filter(event => ['noteOn', 'noteOff', 'endOfTrack'].includes(event.type) && event.track === 1)
+      .map(event => [event.type, event.tick, event.deltaTime])).toEqual([
+        ['noteOn', 0, 0], ['noteOff', 1, 1], ['endOfTrack', 1, 0],
+      ]);
+  });
+  it('checks MIDI PPQ and the four-byte delta limit before encoding', () => {
+    const project = createProject();
+    project.regions[0].length = 0x0fffffff;
+    const valid = exportMidi(project).bytes;
+    expect(absolute(valid).filter(event => event.type === 'endOfTrack' && event.track === 1).map(event => event.deltaTime)).toEqual([0x0fffffff]);
+    project.regions[0].length++;
+    expect(() => exportMidi(project)).toThrow('相邻事件间隔超过格式范围');
+    for (const ppq of [0, 1.5, 0x8000]) {
+      project.ppq = ppq;
+      expect(() => exportMidi(project)).toThrow('MIDI 时间分辨率无效');
+    }
   });
   it('preserves a SysEx message relative to all channels at the same tick', () => {
     const p = importMidi(smf([[0,144,60,90,0,145,64,80,0,240,5,126,127,9,1,247,60,128,60,0,0,129,64,0,...end]],0),'ordering.mid').project;

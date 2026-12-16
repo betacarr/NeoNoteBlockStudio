@@ -34,10 +34,11 @@ const errors = [], checks = [];
 let page, exited = false;
 desktop.on('close', () => { exited = true; });
 const record = value => { checks.push(value); console.log(value); };
-const observe = async () => {
+const observe = async (view = 'editor') => {
   page = await desktop.firstWindow({ timeout: 60000 }); page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(60000);
-  await page.locator('.piano-viewport canvas').waitFor();
+  if (view === 'hub') await page.getByRole('main', { name: '工程管理' }).waitFor();
+  else await page.locator('.piano-viewport canvas').waitFor();
 };
 const menu = async (group, label) => {
   await desktop.evaluate(({ Menu }, { group, label }) => {
@@ -56,18 +57,19 @@ const closeWindow = async () => {
   const closed = page.waitForEvent('close');
   await desktop.evaluate(({ BrowserWindow }) => {
     const target = BrowserWindow.getAllWindows()[0];
-    if (!target) throw new Error('The owned test window is missing.');
-    // Let the inspector evaluation return before Cocoa closes the renderer.
-    // A synchronous close can strand its CDP reply on macOS under Rosetta.
+    // Return the inspector reply before Cocoa tears down the renderer under Rosetta.
     setImmediate(() => target.close());
   });
   await closed;
-  assert.equal(await desktop.evaluate(async ({ BrowserWindow }) => {
-    // CDP reports the renderer closed before Cocoa has always finished tearing
-    // down its BrowserWindow, especially during Rosetta translation.
-    for (let i = 0; i < 100 && BrowserWindow.getAllWindows().length; i++) await new Promise(resolve => setTimeout(resolve, 25));
-    return BrowserWindow.getAllWindows().length;
-  }), 0);
+  // Cocoa may outlive the renderer. Poll from the native test process so
+  // teardown does not depend on timers in the translated Electron main loop.
+  const countWindows = () => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+  let remaining = await countWindows();
+  for (let i = 0; i < 100 && remaining; i++) {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    remaining = await countWindows();
+  }
+  assert.equal(remaining, 0);
   assert.equal(exited, false);
 };
 try {
@@ -75,20 +77,61 @@ try {
   assert.equal(await desktop.evaluate(({ app }) => app.getPath('userData')), profile);
   assert.equal(await desktop.evaluate(({ app }) => app.isPackaged), !!executablePath);
   record('startup project and isolated profile');
-  if (executablePath) {
-    const audio = await page.evaluate(() => window.desktop.audioAssistStatus('chords'));
-    assert.equal(audio.available, false);
-    assert.match(audio.message, /可选的本地音频组件/);
-    record('base app works without the optional audio component');
-  }
   assert.equal(await desktop.evaluate(({ app }) => process.getBuiltinModule('module').createRequire(app.getAppPath() + '/package.json')('koffi').load('/usr/lib/libSystem.B.dylib').func('int getpid()')()), desktop.process().pid);
   record('native Koffi loads and calls a system library');
   // Loop the short fixture so a cold Rosetta translation cannot finish the
   // entire song between Play and the first UI observation.
   await menu('播放', '循环播放工程');
+  // Observe Web Audio scheduling on the same muted loop, including two bar
+  // boundaries. A working toggle alone cannot detect a skipped or doubled beat.
+  const metronome = page.getByRole('button', { name: '节拍器', exact: true });
+  await page.evaluate(() => {
+    const proto = OscillatorNode.prototype;
+    const start = proto.start, clicks = [];
+    window.__macMetronome = {
+      elapsed: () => clicks.filter(({ voice, when }) => voice.context.currentTime >= when)
+        .map(({ when, hz }) => ({ when, hz })),
+      restore: () => { proto.start = start; },
+    };
+    proto.start = function (when) {
+      const result = start.apply(this, arguments);
+      const hz = this.frequency.value;
+      if (hz === 1000 || hz === 1500) {
+        const click = { voice: this, when, hz };
+        clicks.push(click);
+        const stop = this.stop;
+        this.stop = function (at = 0) {
+          const result = stop.call(this, at);
+          if (Math.max(at, this.context.currentTime) <= when && clicks.includes(click)) {
+            clicks.splice(clicks.indexOf(click), 1);
+          }
+          return result;
+        };
+      }
+      return result;
+    };
+  });
+  await metronome.click();
+  assert.equal(await metronome.getAttribute('aria-pressed'), 'true');
   await page.getByRole('button', { name: '播放', exact: true }).first().click();
   await page.getByRole('button', { name: '暂停', exact: true }).waitFor();
   await page.waitForFunction(() => !document.querySelector('.position strong').textContent.includes('1.1.00'));
+  await page.waitForFunction(() => window.__macMetronome.elapsed().length >= 9);
+  const clicks = await page.evaluate(() => {
+    const { elapsed, restore } = window.__macMetronome;
+    restore();
+    delete window.__macMetronome;
+    return elapsed().slice(0, 9);
+  });
+  console.log('Metronome scheduling', JSON.stringify(clicks));
+  const secondsPerBeat = 60 / fixture.tempos[0].bpm;
+  for (const [i, click] of clicks.entries()) {
+    assert.equal(click.hz, i % 4 === 0 ? 1500 : 1000, 'Unexpected accent at beat ' + (i + 1));
+    assert(Math.abs(click.when - clicks[0].when - i * secondsPerBeat) < .005, 'Off-grid click at beat ' + (i + 1));
+  }
+  await metronome.click();
+  assert.equal(await metronome.getAttribute('aria-pressed'), 'false');
+  record('nine consecutive metronome clicks maintain 4/4 accents and spacing across loops');
   await page.getByRole('button', { name: '暂停', exact: true }).click();
   await menu('播放', '循环播放工程');
   record('embedded synthetic WAV decodes; realtime transport advances and pauses');
@@ -147,10 +190,11 @@ try {
   assert.equal(await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 0);
   record('main Help menu exports diagnostics without recreating a closed editor');
   await desktop.evaluate(({ app }) => app.emit('activate'));
-  await observe(); record('Dock activation recreates the editor');
-  // The next event is intentionally sent before the new renderer is ready.
+  await observe('hub'); record('Dock activation reopens the project hub');
   await desktop.evaluate(({ app }, source) => app.emit('open-file', { preventDefault() {} }, source), source);
   await page.waitForFunction(() => document.title.includes('macOS 工程验收'));
+  await page.locator('.piano-viewport canvas').waitFor();
+  // With no window, the next file must be queued until the renderer is ready.
   await closeWindow();
   await desktop.evaluate(({ app }, source) => app.emit('open-file', { preventDefault() {} }, source), source);
   await observe(); await page.waitForFunction(() => document.title.includes('macOS 工程验收'));

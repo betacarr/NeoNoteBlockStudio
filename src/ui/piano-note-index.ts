@@ -70,6 +70,8 @@ export class PianoNoteIndex {
     const { start, end } = query, minimumDuration = Math.max(0, query.minimumDuration ?? 0);
     const low = Math.max(0, Math.ceil(query.low ?? 0)), high = Math.min(127, Math.floor(query.high ?? 127));
     if (Number.isNaN(start) || Number.isNaN(end) || Number.isNaN(minimumDuration) || Number.isNaN(low) || Number.isNaN(high) || end < start || low > high) return [];
+    // A fit-all overview already covers every onset in source order.
+    if (!stats && low <= this.lowPitch && high >= this.highPitch && this.coversOnsets(start,end)) return this.notes.slice();
     const result: number[] = [];
     for (let midi = low; midi <= high; midi++) {
       const pitch = this.pitches[midi]; if (!pitch) continue;
@@ -98,10 +100,15 @@ export class PianoNoteIndex {
     return this.inSourceOrder(result);
   }
 
+  private coversOnsets(start: number, end: number) {
+    return !this.notes.length || start <= this.minTick && end >= this.notes[this.onsetOrder[this.onsetOrder.length - 1]].tick;
+  }
+
   /** Closed onset window for velocity stems and onset hover. */
   starts(start: number, end: number, stats?: PianoNoteQueryStats): Note[] {
     resetStats(stats);
     if (Number.isNaN(start) || Number.isNaN(end) || end < start) return [];
+    if (!stats && this.coversOnsets(start,end)) return this.notes.slice();
     const boundary = (value: number, afterEqual: boolean): number => {
       let low = 0, high = this.onsetOrder.length;
       while (low < high) {

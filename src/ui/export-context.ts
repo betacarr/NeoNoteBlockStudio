@@ -5,6 +5,7 @@ export interface ExportOptions {
   format: 'nbs' | 'mid' | 'wav';
   nbsVersion: 4 | 5 | 6;
   nbsTempoPreset: NbsTempoPreset;
+  nbsEchoLayers?: boolean;
   nativeAudio: boolean;
 }
 export interface ExportContext extends ExportOptions {
@@ -20,6 +21,7 @@ export interface PreparedExport extends ExportTicket { name: string; bytes: Uint
 function sameContext(a: ExportContext, b: ExportContext): boolean {
   return a.documentKey === b.documentKey && a.project === b.project && a.open === b.open && a.format === b.format
     && a.nbsVersion === b.nbsVersion && a.nbsTempoPreset === b.nbsTempoPreset && a.nativeAudio === b.nativeAudio
+    && !!a.nbsEchoLayers === !!b.nbsEchoLayers
     && (a.format !== 'wav' || a.library === b.library);
 }
 

@@ -1,6 +1,8 @@
 import { createTempoMap } from './time';
 import type { DelayEffect, Diagnostic, FlatNote, Project } from './types';
 
+export const TAP_ORDERS = ['relative', 'left-right', 'right-left', 'center-left', 'center-right'] as const;
+
 const MAX_TAPS = 4096;
 const MAX_EVENTS = 2000000;
 const WARNING_EVENTS = 100000;
@@ -20,6 +22,7 @@ export function validateDelayEffect(value: unknown): value is DelayEffect {
     && finite(effect.interval, effect.timeUnit === 'beats' ? 1 / 128 : .001, 256)
     && finite(effect.feedback, 0, 1) && finite(effect.wet, 0, 1) && finite(effect.sustain, 0, 1)
     && (effect.panAmount === undefined || finite(effect.panAmount, 0, 1))
+    && (effect.panMode === undefined || TAP_ORDERS.includes(effect.panMode))
     && finite(effect.attack, 0, 256) && finite(effect.decay, 0, 256) && finite(effect.release, 0, 256)
     && finite(effect.tail, 0, 256) && finite(effect.releaseOffset, -256, 256);
 }
@@ -56,7 +59,68 @@ function lastTap(effect: DelayEffect, duration: number): number {
   return Math.max(0, count);
 }
 
+/** Conservative sizing for short one-shot previews; never build millions
+ * of wet notes just to discover that this selection is too large. */
+export function delayTapUpperBound(effect:DelayEffect,duration:number) {
+  if (!validateDelayEffect(effect)) throw new Error('轨道 Delay 参数无效。');
+  return effect.enabled && effect.wet>0 && effect.feedback>0 ? lastTap(effect,duration) : 0;
+}
+
 export interface DelayEventPlan { notes: FlatNote[]; diagnostics: Diagnostic[]; generated: number; endTick: number }
+
+/** A centered first tap happens once per dry onset, not once per cycle of
+ * three. Returning 0 is meaningful: an independent wet note stays centered
+ * even when the source is hard-panned or the mixer is moving during playback. */
+export function independentTapPan(effect: DelayEffect, tap: number): number | undefined {
+  const mode = effect.panMode;
+  if (!mode || mode === 'relative') return undefined;
+  const amount = effect.panAmount ?? 0;
+  const sideTap = mode === 'center-left' || mode === 'center-right' ? tap - 1 : tap;
+  if (!sideTap || !amount) return 0;
+  const firstRight = mode === 'right-left' || mode === 'center-right';
+  return (sideTap % 2 === 1) === firstRight ? amount : -amount;
+}
+
+function tapFactor(effect: DelayEffect, duration: number, tap: number, elapsed: number): number {
+  return effect.wet * effect.feedback ** tap * delayEnvelope(effect, elapsed, duration);
+}
+
+function relativeTapPan(effect: DelayEffect, tap: number, dryPan: number): number {
+  const amount = effect.panAmount ?? 0;
+  return amount ? Math.max(-1, Math.min(1, dryPan + (tap % 2 ? -amount : amount))) : dryPan;
+}
+
+export interface DelayTap {
+  tap: number;
+  /** Offset from this note's onset, in the effect's own unit. */
+  elapsed: number;
+  /** Ratio to this dry onset. Not an absolute level or an acoustic estimate. */
+  factor: number;
+  pan: number;
+}
+export interface DelayTapPreview {
+  state: 'disabled' | 'silent' | 'invalid' | 'short' | 'limit' | 'ready';
+  taps: DelayTap[];
+}
+
+/** Only one example onset. Do not flatten the whole project during inspector
+ * updates. The upper bound, gate endpoint, gain and pan logic are exactly the
+ * ones used for playback and NBS expansion below, before column quantization. */
+export function previewDelayTaps(effect: DelayEffect, duration: number, dryPan: number): DelayTapPreview {
+  if (!validateDelayEffect(effect) || !Number.isFinite(duration) || duration < 0 ||
+      !Number.isFinite(dryPan) || Math.abs(dryPan) > 1) return { state: 'invalid', taps: [] };
+  if (!effect.enabled) return { state: 'disabled', taps: [] };
+  if (!effect.wet || !effect.feedback) return { state: 'silent', taps: [] };
+  const count = lastTap(effect, duration);
+  if (count > MAX_TAPS) return { state: 'limit', taps: [] };
+  const taps: DelayTap[] = [];
+  for (let tap = 1; tap <= count; tap++) {
+    const elapsed = tap * effect.interval;
+    const factor = tapFactor(effect, duration, tap, elapsed);
+    if (factor > 0) taps.push({ tap, elapsed, factor, pan: independentTapPan(effect, tap) ?? relativeTapPan(effect, tap, dryPan) });
+  }
+  return { state: taps.length ? 'ready' : 'short', taps };
+}
 
 /** Pure, finite expansion from original occurrences only; dry note objects stay unchanged. */
 export function expandDelayEvents(project: Project, dryNotes: FlatNote[]): DelayEventPlan {
@@ -82,7 +146,7 @@ export function expandDelayEvents(project: Project, dryNotes: FlatNote[]): Delay
     const count = lastTap(effect, duration);
     if (count > MAX_TAPS) throw new Error('Delay 每个原音符的回声超过 4096 个，请缩短包络或尾音，或增大间隔。');
     for (let tap = 1; tap <= count; tap++) {
-      const factor = effect.wet * effect.feedback ** tap * delayEnvelope(effect, tap * effect.interval, duration);
+      const factor = tapFactor(effect, duration, tap, tap * effect.interval);
       if (factor > 0 && ++generated + dryNotes.length > MAX_EVENTS) throw new Error('Delay 展开后的音符超过 200 万个，请缩短循环或效果范围。');
     }
     if (count) plans.push({ note, effect, duration, count, startSeconds });
@@ -91,10 +155,9 @@ export function expandDelayEvents(project: Project, dryNotes: FlatNote[]): Delay
 
   const notes = dryNotes.slice(), usedIds = new Set(dryNotes.map(note => note.id));
   for (const { note, effect, duration, count, startSeconds } of plans) {
-    const panAmount = effect.panAmount ?? 0;
     for (let tap = 1; tap <= count; tap++) {
       const elapsed = tap * effect.interval;
-      const factor = effect.wet * effect.feedback ** tap * delayEnvelope(effect, elapsed, duration);
+      const factor = tapFactor(effect, duration, tap, elapsed);
       if (!(factor > 0)) continue;
       const absoluteTick = effect.timeUnit === 'beats' ? note.absoluteTick + elapsed * project.ppq : timing.tick(startSeconds + elapsed);
       const baseId = `delay:${JSON.stringify([note.regionId, note.id, note.absoluteTick, tap])}`;
@@ -103,7 +166,13 @@ export function expandDelayEvents(project: Project, dryNotes: FlatNote[]): Delay
       usedIds.add(id);
       const echo: FlatNote = { ...note, id, absoluteTick, velocity: note.velocity * factor, gain: note.gain * factor,
         delaySource: { noteId: note.id, occurrenceTick: note.absoluteTick, tap, factor } };
-      if (panAmount > 0) echo.effectivePan = Math.max(-1, Math.min(1, note.effectivePan + (tap % 2 ? -panAmount : panAmount)));
+      const independent = independentTapPan(effect, tap);
+      if (independent !== undefined) {
+        echo.effectivePan = independent;
+        // Remember this onset's setting. Live mixer refreshes must not repan
+        // a sounding echo when its source pan or a later Delay setting moves.
+        echo.delaySource!.independentPan = independent;
+      } else echo.effectivePan = relativeTapPan(effect, tap, note.effectivePan);
       delete echo.midiSource;
       notes.push(echo); endTick = Math.max(endTick, absoluteTick + 1);
     }

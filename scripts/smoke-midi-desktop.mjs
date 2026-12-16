@@ -229,7 +229,12 @@ try {
   await page.waitForFunction(() => document.querySelector('.status-message')?.textContent?.includes('已另存原始 MIDI'), undefined, { timeout: 30000 });
   assert.deepEqual(new Uint8Array(await readFile(restoredSource)), inputBytes); report.originalFileExport = { file: await reference(restoredSource), byteExact: true, delivery: 'existing-menu-IPC; not visible-native-menu click' };
   await inspect('original-midi-byteexact', false);
-  await menu('select-all'); await page.waitForFunction(() => document.querySelector('.editor-heading')?.textContent?.includes('已选择 1 个音符'), undefined, { timeout: 5000 });
+  await menu('select-all');
+  // The inspector shows a pitch for the first selected note and a count only for multi-selection.
+  await page.waitForFunction(() => {
+    const pitch = document.querySelector('.inspector input[aria-label="音符 MIDI 音高"]');
+    return pitch?.value === '72' && !pitch.closest('.inspector-section').querySelector('.inspector-heading');
+  }, undefined, { timeout: 5000 });
   await menu('duplicate'); await page.waitForFunction(() => document.title.startsWith('●'), undefined, { timeout: 5000 }); await inspect('note-duplicate', true);
   await save('notes-duplicated'); await screenshot('notes-duplicated');
   await menu('undo'); await page.waitForFunction(() => document.querySelector('.status-message')?.textContent?.startsWith('撤销：'), undefined, { timeout: 5000 });

@@ -1,4 +1,4 @@
-import type { DrumPreset, Instrument } from './types';
+import type { DrumMapping, DrumPreset, Instrument } from './types';
 import { INSTRUMENTS, inNoteBlockRange } from './instruments';
 
 // General MIDI Level 1 Percussion Key Map (MIDI Association RP-003).
@@ -18,6 +18,9 @@ export function gmPercussionName(midi: number): string | undefined {
   return GM_PERCUSSION.find(row => row.midi === midi)?.label;
 }
 
+export const drumMappingName = (mapping: DrumMapping) =>
+  mapping.name?.trim() || gmPercussionName(mapping.trigger) || '未命名映射';
+
 /** Display metadata only: never remaps or migrates stored trigger events. */
 export function gmDrumRows(preset: DrumPreset | undefined, instruments: readonly Instrument[] = INSTRUMENTS) {
   const mappings = new Map(preset?.mappings.map(mapping => [mapping.trigger, mapping]) ?? []);
@@ -29,6 +32,6 @@ export function gmDrumRows(preset: DrumPreset | undefined, instruments: readonly
     }).length ?? 0;
     const range: 'in' | 'out' | 'mixed' | 'unmapped' = !mapping?.notes.length ? 'unmapped' : inside === mapping.notes.length ? 'in' : inside ? 'mixed' : 'out';
     return { midi, label: gmPercussionName(midi) ?? '自定义触发', mapped: !!mapping,
-      mappingName: mapping ? mapping.name?.trim() || '未命名映射' : undefined, range };
+      mappingName: mapping ? drumMappingName(mapping) : undefined, range };
   });
 }

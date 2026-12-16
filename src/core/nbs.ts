@@ -1,7 +1,9 @@
-import { createProject, clamp, renderNoteEvents, newNote, newTrack, uid } from './project';
+import { createProject, clamp, hasMutedNotes, renderNoteEvents, newNote, newTrack, uid } from './project';
 import { INSTRUMENTS } from './instruments';
 import { secondsToTick, createTempoMap, sortedTempos } from './time';
 import { nbsExportTiming, type NbsTempoPreset } from './nbs-export-timing';
+import { nbsTrackLayers, type WireLayer } from './nbs-track-layers';
+import { canReuseTempoRow } from './nbs-tempo-row';
 import type { Diagnostic, FlatNote, Project } from './types';
 
 class Reader {
@@ -31,7 +33,15 @@ class Writer {
 interface RawNote { tick: number; layer: number; instrument: number; key: number; velocity: number; pan: number; detune: number }
 interface RawLayer { name: string; locked: boolean; solo: boolean; volume: number; pan: number }
 
-export function importNbs(bytes: Uint8Array, filename: string): { project: Project; diagnostics: Diagnostic[] } {
+export type NbsImportGrid = 4 | 8 | 12;
+export interface NbsImportOptions {
+  grid?: NbsImportGrid;
+  /** Keep one editable track per physical NBS layer, even for adjacent unison echoes. */
+  preserveLayers?: boolean;
+}
+export const NBS_IMPORTED_TRACK_LIMIT = 10000;
+
+function readNbsHeader(bytes: Uint8Array) {
   if (bytes.length > 128 * 1024 * 1024) throw new Error('NBS 文件过大。');
   const r = new Reader(bytes);
   const first = r.u16(), version = first === 0 ? r.u8() : 0;
@@ -42,8 +52,25 @@ export function importNbs(bytes: Uint8Array, filename: string): { project: Proje
   const layerCount = r.u16();
   if (layerCount > 32767) throw new Error('NBS 层数过大。');
   const name = r.str(), author = r.str(), originalAuthor = r.str(), description = r.str();
-  const tempo = r.u16() / 100;
-  if (tempo <= 0) throw new Error('NBS 速度必须大于零。');
+  const tempoHundredths = r.u16();
+  if (!tempoHundredths) throw new Error('NBS 速度必须大于零。');
+  return { r, version, builtinCount, declaredLength, layerCount, name, author, originalAuthor, description, tempoHundredths };
+}
+
+/** The NBS header stores ticks/second, not the encoder's ticks/quarter.
+ * Offer explicit choices; a dense score alone cannot disambiguate them. */
+export function inspectNbsHeader(bytes:Uint8Array) {
+  const {version,layerCount,tempoHundredths}=readNbsHeader(bytes);
+  return {version,layerCount,ticksPerSecond:tempoHundredths/100};
+}
+
+export function importNbs(bytes: Uint8Array, filename: string, options:NbsImportOptions = {}): { project: Project; diagnostics: Diagnostic[] } {
+  const grid=options.grid===undefined?4:options.grid;
+  if (grid!==4 && grid!==8 && grid!==12) throw new Error('NBS 制谱网格仅支持每拍 4、8 或 12 格。');
+  const {r,version,builtinCount,declaredLength,layerCount,name,author,originalAuthor,description,tempoHundredths}=readNbsHeader(bytes);
+  if (options.preserveLayers !== undefined && typeof options.preserveLayers !== 'boolean') throw new Error('NBS 保留原始分层选项无效。');
+  if (options.preserveLayers && layerCount > NBS_IMPORTED_TRACK_LIMIT)
+    throw new Error('独立分层超过工程的 1 万轨上限。请尝试合并相邻同乐器层，或先拆分源文件。');
   const autoSave = r.u8(), autoSaveMinutes = r.u8(), signature = r.u8();
   const minutesSpent = r.i32(), leftClicks = r.i32(), rightClicks = r.i32(), added = r.i32(), removed = r.i32();
   const importedFilename = r.str();
@@ -78,8 +105,9 @@ export function importNbs(bytes: Uint8Array, filename: string): { project: Proje
   const p = createProject(name || filename.replace(/\.nbs$/i, ''));
   p.author = author; p.description = description;
   // An NBS tick is a musical subdivision, not necessarily a Minecraft game tick.
-  const tickScale = p.ppq / 4;
-  p.tempos = [{ tick: 0, bpm: tempo * 15 }];
+  const tickScale = p.ppq / grid;
+  // Keep the legacy calculation bit-for-bit when no grid was requested.
+  p.tempos = [{ tick: 0, bpm: grid===4 ? tempoHundredths / 100 * 15 : tempoHundredths * 60 / (100 * grid) }];
   p.timeSignatures = [{ tick: 0, numerator: clamp(signature || 4, 1, 8), denominator: 4 }];
   p.tracks = []; p.patterns = []; p.regions = [];
   // NBS's sound-key is a transposition, not the MIDI root of a sampler.
@@ -98,7 +126,9 @@ export function importNbs(bytes: Uint8Array, filename: string): { project: Proje
     const bpm = Math.abs(event.detune);
     if (bpm === 0) throw new Error(`NBS tick ${event.tick} 的 Tempo Changer 设置了零速度（0 BPM），当前工程不支持零速度停顿，无法安全转换。${version < 4 ? '该旧版 NBS 没有 fine pitch 字段，不能从中恢复非零速度。' : ''}`);
     if (bpm > 10000) throw new Error(`NBS tick ${event.tick} 的 Tempo Changer 速度为 ${bpm} BPM，超出当前 NBSX 可保存并重新打开的上限 10000 BPM；无法安全转换。`);
-    const at = event.tick * tickScale; p.tempos = p.tempos.filter(t => t.tick !== at); p.tempos.push({ tick: at, bpm });
+    const at = event.tick * tickScale;
+    if (at===0) p.tempos.length=0;
+    p.tempos.push({ tick: at, bpm: bpm * 4 / grid });
   }
   p.tempos.sort((a, b) => a.tick - b.tick);
   const tempoEventSet = new Set(tempoEvents);
@@ -128,7 +158,7 @@ export function importNbs(bytes: Uint8Array, filename: string): { project: Proje
     const adjacentInstrument = singleInstrument !== undefined && previous?.lastLayer === i - 1 && previous.instrument === singleInstrument;
     const sameState = previous?.track.locked === track.locked && previous.track.muted === track.muted && previous.track.solo === track.solo;
     let destination = track, region: Project['regions'][number];
-    if (adjacentInstrument && sameState && previous) {
+    if (!options.preserveLayers && adjacentInstrument && sameState && previous) {
       destination = previous.track;
       if (previous.normalized || destination.volume !== track.volume || destination.pan !== track.pan) {
         // Track gain and pan cannot represent different original layer mixes.
@@ -146,16 +176,23 @@ export function importNbs(bytes: Uint8Array, filename: string): { project: Proje
       for (const note of pattern.notes) previous.pattern.notes.push(note);
       previous.lastLayer = i; region = previous.region; mergedLayers++;
     } else {
-      if (adjacentInstrument && !sameState) stateBoundaries++;
+      if (!options.preserveLayers && adjacentInstrument && !sameState) stateBoundaries++;
       region = { id: uid(), trackId: track.id, patternId: pattern.id, start: 0, length: songLength, offset: 0, loop: false };
       p.tracks.push(track); p.patterns.push(pattern); p.regions.push(region);
       previous = { instrument: singleInstrument, lastLayer: i, track, pattern, region, normalized: false };
     }
     layerMapping.push({ layer: i, name: layer.name || pattern.name, trackId: destination.id, patternId: region.patternId, regionId: region.id, noteIds: pattern.notes.map(note => note.id) });
   }
+  if (p.tracks.length > NBS_IMPORTED_TRACK_LIMIT) throw new Error('导入后轨道数超过工程的 1 万轨上限，请先拆分源文件。');
   if (!p.tracks.length) { const blank = createProject(p.name); p.tracks = blank.tracks; p.patterns = blank.patterns; p.regions = blank.regions; }
-  p.provenance = { kind: 'nbs', filename, metadata: { version, builtinCount, originalAuthor, autoSave, autoSaveMinutes, minutesSpent, leftClicks, rightClicks, added, removed, importedFilename, loop, layers, custom, declaredLength, functionalEvents: tempoEvents, layerMapping } };
+  p.provenance = { kind: 'nbs', filename, metadata: {
+    ...(options.grid===undefined?{}:{importGrid:grid}),
+    ...(options.preserveLayers?{preserveLayers:true}:{}), version, builtinCount, originalAuthor, autoSave, autoSaveMinutes, minutesSpent, leftClicks, rightClicks, added, removed, importedFilename, loop, layers, custom, declaredLength, functionalEvents: tempoEvents, layerMapping } };
   const diagnostics: Diagnostic[] = [];
+  if (options.grid!==undefined) diagnostics.push({severity:'info',code:'nbs-import-grid',
+    message:`按每拍 ${grid} 格导入；起音时刻不变。源文件已量化的速度、拍号和时值不能由网格推回。`});
+  if (options.preserveLayers && layerCount) diagnostics.push({ severity: 'info', code: 'nbs-preserve-layers',
+    message: `已按原顺序保留 ${layerCount} 个独立层，包含空层；同乐器的干声和回声可分别编辑。` });
   if (mergedLayers) diagnostics.push({ severity: 'info', code: 'nbs-layer-merge', message: `已将 ${mergedLayers} 个相邻同乐器层合并为共享乐器轨道与片段；保留原层名称、音符来源映射，层音量与声像差异已保留为音符参数。` });
   if (stateBoundaries) diagnostics.push({ severity: 'info', code: 'nbs-layer-state-boundary', message: `${stateBoundaries} 处相邻同乐器层的锁定、静音或独奏状态不同，已保留独立轨道，避免改变播放与编辑状态。` });
   if (layers.some(layer => layer.locked)) diagnostics.push({ severity: 'info', code: 'nbs-layer-state', message: '原 NBS 的“锁定”层在 OpenNBS 中也静音，已同时映射为编辑锁定和静音；本编辑器单独设置编辑锁时不会自动静音。' });
@@ -255,8 +292,33 @@ function musicalNotePositions(project: Project, grid: number) {
   };
 }
 
+/** Imported 12-grid tempo events can be non-terminating thirds, e.g.
+ * 361/3 BPM. The closest IEEE value would floor back to 360. Use the exact
+ * raw integer only for this same column and *unchanged* value, never as an
+ * epsilon on newly edited tempo data. Provenance is untrusted file input. */
+function importedThirds(project:Project,grid:number) {
+  const rates=new Map<number,number>();
+  const meta=project.provenance?.kind==='nbs'?project.provenance.metadata:undefined;
+  if (grid!==12 || meta?.importGrid!==12 || !Array.isArray(meta.functionalEvents) ||
+      meta.functionalEvents.length>2_000_000) return rates;
+  for (const n of meta.functionalEvents) {
+    if (!n || !Number.isSafeInteger(n.tick) || n.tick<0 || !Number.isInteger(n.detune) ||
+        !n.detune || Math.abs(n.detune)>10000) continue;
+    rates.set(n.tick,Math.abs(n.detune));
+  }
+  return rates;
+}
+
+export interface NbsExportOptions {
+  /** Label dry notes and each actual delay tap on separate, editable rows. */
+  separateEchoLayers?: boolean;
+}
+
 /** Numbers retain the legacy absolute-time grid; presets preserve musical spacing. */
-export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: number | NbsTempoPreset = 20): { bytes: Uint8Array; diagnostics: Diagnostic[] } {
+export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: number | NbsTempoPreset = 20,
+  options: NbsExportOptions = {}): { bytes: Uint8Array; diagnostics: Diagnostic[] } {
+  if (options.separateEchoLayers !== undefined && typeof options.separateEchoLayers !== 'boolean')
+    throw new Error('NBS 回声分层选项无效。');
   const musical = typeof timingMode === 'string', grid = timingMode === 'bpm-5' ? 12 : 8;
   if (musical && (!Number.isInteger(project.ppq) || project.ppq < 1 || project.ppq > 32767)) throw new Error('NBS 音乐网格需要 1～32767 范围内的整数 PPQ。');
   const ticksPerSecond = musical ? nbsExportTiming(project, timingMode).ticksPerSecond : timingMode;
@@ -265,6 +327,8 @@ export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: 
   const tempo = Math.round(ticksPerSecond * 100) / 100;
   const plan = renderNoteEvents(project);
   const diagnostics: Diagnostic[] = [...plan.diagnostics];
+  if(project.audio.previewBackend||project.tracks.some(t=>t.monitor))diagnostics.push({severity:'info',code:'nbs-monitor',message:'NBS 使用游戏音色。工程监听音源及 GM 预设保存在 NBSX 中。'});
+  if (project.markers?.length || project.sections?.length || project.regions.some(r=>r.name||r.color)) diagnostics.push({severity:'warning',code:'nbs-arrangement',message:'NBS 无法保存定位标记、曲式区段以及片段名称和颜色。'});
   const notes = plan.notes;
   const position = musical ? musicalNotePositions(project, grid) : undefined;
   const sourceTempos = musical ? sortedTempos(project.tempos).filter((event, index, all) => !index || event.bpm !== all[index - 1].bpm) : [];
@@ -277,15 +341,18 @@ export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: 
     if (at.quantized) tempoPositionQuantized++;
     effectiveTempos.set(at.tick, { at, bpm: event.bpm });
   }
+  const rawRates=usesTempoChanger ? importedThirds(project,grid) : undefined;
   for (const event of effectiveTempos.values()) {
     const { at } = event, bpm = musicalDecimal(event.bpm);
     const numerator = bpm.numerator * BigInt(grid), denominator = bpm.denominator * 4n;
-    const pitch = Number(numerator / denominator);
+    const original=rawRates?.get(at.tick);
+    const retain=!at.quantized && original!==undefined && event.bpm===original/3;
+    const pitch = retain ? original : Number(numerator / denominator);
     if (pitch < 1 || pitch > 32767) throw new Error('Tempo Changer 的整数速度必须在 1～32767 之间；当前 BPM 无法在所选 NBS 音乐网格中保存。');
     // The original control_draw playback loop clamps tempo below .25 TPS.
     if (pitch < 4) throw new Error('Note Block Studio 实际播放最低速度为 0.25 tick/s，Tempo Changer 的整数速度至少需要 4；当前速度无法按原速播放。');
     if (pitch > 10000) throw new Error('Tempo Changer 换算后的速度超过 NBSX 可重新导入的 10000 BPM 上限；请调整速度或选择其他网格。');
-    if (numerator % denominator) tempoRateQuantized++;
+    if (!retain && numerator % denominator) tempoRateQuantized++;
     // The original importer overwrites an earlier functional note in the same column.
     tempoNotes.set(at.tick, { tick: at.tick, pitch });
   }
@@ -303,6 +370,8 @@ export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: 
   if (silentEchoes) diagnostics.push({ severity: 'warning', code: 'nbs-delay-volume-quantization', message: `${silentEchoes} 个较轻的回声音符在 NBS 整数力度网格上为 0；可调高回声力度或缩短尾音。` });
   const timing = createTempoMap(project);
   const hasSolo = project.tracks.some(track => track.solo);
+  if (hasMutedNotes(project)) diagnostics.push({ severity: 'warning', code: 'nbs-muted-notes', message: '已静音音符及其鼓组映射、回声不会写入 NBS。NBSX 仍保留其力度和静音状态。' });
+  if (project.regions.some(region => region.muted)) diagnostics.push({ severity: 'warning', code: 'nbs-muted-regions', message: 'NBS 按试听混音生成，已排除静音片段及其回声；完整片段仍在 NBSX 工程中。' });
   if (project.tracks.some(track => track.muted || (hasSolo && !track.solo))) diagnostics.push({ severity: 'warning', code: 'nbs-audible-tracks', message: 'NBS 导出按当前试听混音生成：静音或未独奏轨道中的音符未写入；完整轨道内容仍保留在 NBSX 工程中。' });
   const sourceLoop = project.provenance?.kind === 'nbs' ? project.provenance.metadata.loop : undefined;
   if (sourceLoop && typeof sourceLoop === 'object' && 'enabled' in sourceLoop && sourceLoop.enabled) diagnostics.push({ severity: 'warning', code: 'nbs-song-loop-loss', message: '当前 NBS 导出关闭原文件的整曲循环，循环次数和起点未写入；这些来源设置仍保留在 NBSX 中。' });
@@ -328,28 +397,66 @@ export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: 
     const trackNotes = notesByTrack.get(note.trackId);
     if (trackNotes) trackNotes.push(note); else notesByTrack.set(note.trackId, [note]);
   }
-  const rows: { name: string; notes: { tick: number; key: number; velocity: number; pan: number; pitch: number; instrument: number }[] }[] = [];
+  const rows: WireLayer[] = [];
+  const separateEchoes = options.separateEchoLayers && plan.generated > 0;
+  let splitTracks = 0, splitRows = 0;
+  // A single source label can otherwise be multiplied thousands of times
+  // before the writer notices the input/round-trip size limit.
+  let echoNameBudget = 16 * 1024 * 1024;
   if (usesTempoChanger) rows.push({ name: 'Tempo Changer', notes: [...tempoNotes.values()].map(event => ({ ...event, key: 39, velocity: 100, pan: 100, instrument: builtinCount + custom.length })) });
+  // A musical column can be exact even when its playback time is not. Use the
+  // encoded header and the final (last-per-column) Tempo Changer notes, not the
+  // requested BPM. A changer at zero supersedes the rounded header. Skip this
+  // independent clock entirely for lossless grids and legacy absolute timing.
+  const compareClock = musical && (usesTempoChanger
+    ? tempoPositionQuantized > 0 || tempoRateQuantized > 0
+    : Math.abs(tempo - sourceTempos[0].bpm * grid / 60) > 1e-10);
+  const wireClock = compareClock ? createTempoMap({ ppq: grid, tempos: [
+    { tick: 0, bpm: tempo * 60 / grid },
+    ...Array.from(tempoNotes.values(), ({tick,pitch}) => ({ tick, bpm: pitch * 4 / grid })),
+  ] }) : undefined;
+  let maxClockDrift = 0, maxOnsetShift = 0, shiftedColumn = 0;
   let maxError = 0, clipped = 0, quantizedNotes = 0, correctedNotes = 0;
   for (const track of project.tracks) {
-    const lanes: typeof rows = [];
-    const columns = new Map<number, number>();
-    for (const note of notesByTrack.get(track.id) ?? []) {
-      const source = position?.(note), seconds = timing.seconds(note.absoluteTick), tick = source ? source.tick : Math.round(seconds * tempo);
+    const trackNotes = notesByTrack.get(track.id) ?? [];
+    // The control row is already on the wire. A matching imported slot was
+    // never a second musical track; do not append an extra blank copy of it.
+    if (usesTempoChanger && track === project.tracks[0] && !trackNotes.length && canReuseTempoRow(project)) {
+      diagnostics.push({severity:'info',code:'nbs-existing-tempo-row',message:'已用当前速度图更新源谱的 Tempo Changer 功能层。'});
+      continue;
+    }
+    const separate = !!separateEchoes && trackNotes.some(note => note.delaySource);
+    const layout = nbsTrackLayers(track.name, separate, 32767 - rows.length);
+    for (const note of trackNotes) {
+      const source = position?.(note), seconds = timing.seconds(source?.sourceTick ?? note.absoluteTick), tick = source ? source.tick : Math.round(seconds * tempo);
       if (source) {
         if (source.quantized) quantizedNotes++;
         if (source.corrected) correctedNotes++;
-        maxError = Math.max(maxError, Math.abs(timing.seconds(tick * project.ppq / grid) - timing.seconds(source.sourceTick)));
+        const gridSeconds = timing.seconds(tick * project.ppq / grid);
+        maxError = Math.max(maxError, Math.abs(gridSeconds - seconds));
+        if (wireClock && Math.round(note.gain * 100) > 0) {
+          const encoded = wireClock.seconds(tick), shift = encoded - seconds;
+          maxClockDrift = Math.max(maxClockDrift, Math.abs(encoded - gridSeconds));
+          if (Math.abs(shift) > Math.abs(maxOnsetShift)) { maxOnsetShift = shift; shiftedColumn = tick; }
+        }
       } else maxError = Math.max(maxError, Math.abs(tick / tempo - seconds));
       const key = clamp(note.midi - 21, 0, 87); if (key !== note.midi - 21) clipped++;
-      const laneIndex = columns.get(tick) ?? 0; columns.set(tick, laneIndex + 1);
-      let lane = lanes[laneIndex];
-      if (!lane) { lane = { name: laneIndex ? `${track.name} [${laneIndex + 1}]` : track.name, notes: [] }; lanes.push(lane); }
-      lane.notes.push({ tick, key, velocity: Math.round(clamp(note.gain, 0, 1) * 100), pan: Math.round((note.effectivePan + 1) * 100), pitch: Math.round(note.detune), instrument: instrumentIndices.get(note.effectiveInstrument) ?? 0 });
+      layout.add({ tick, key, velocity: Math.round(clamp(note.gain, 0, 1) * 100),
+        pan: Math.round((note.effectivePan + 1) * 100), pitch: Math.round(note.detune),
+        instrument: instrumentIndices.get(note.effectiveInstrument) ?? 0 }, note.delaySource?.tap);
     }
-    if (!lanes.length) lanes.push({ name: track.name, notes: [] });
-    rows.push(...lanes);
+    const lanes = layout.finish();
+    if (separate) {
+      echoNameBudget -= (new TextEncoder().encode(track.name).length + 32) * lanes.length;
+      if (echoNameBudget < 0) throw new Error('回声分层后的轨道名称总长度过大，请缩短轨道名称或关闭回声分层。');
+      splitTracks++; splitRows += lanes.length;
+    }
+    if (separateEchoes && rows.length + lanes.length > NBS_IMPORTED_TRACK_LIMIT)
+      throw new Error('回声分层后超过 1 万轨，无法在本编辑器逐层重开。请缩短尾音、关闭回声分层或拆分工程。');
+    for (const lane of lanes) rows.push(lane);
   }
+  if (splitTracks) diagnostics.push({ severity: 'info', code: 'nbs-delay-layers',
+    message: `${splitTracks} 条效果轨道已拆成 ${splitRows} 个可编辑的干声和回声层；同次回声同格重叠时另加层。` });
   const entries = rows.flatMap((row, layer) => row.notes.map(n => ({ ...n, layer }))).sort((a, b) => a.tick - b.tick || a.layer - b.layer);
   const lastTick = entries.at(-1)?.tick ?? 0;
   if (lastTick > 32766 || rows.length > 32767) throw new Error('导出超过 NBS 有符号 short 时间或层数范围（长度最多 32767 格）。请降低导出分辨率或拆分工程。');
@@ -357,6 +464,15 @@ export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: 
   if (musical ? quantizedNotes > 0 : maxError > 0.0001) diagnostics.push({ severity: 'warning', code: 'nbs-quantization', message: musical
     ? `${quantizedNotes} 个音符未落在每拍 ${grid} 格的整数位置，已按 Note Block Studio 规则向下取整；最大网格起音偏差 ${(maxError * 1000).toFixed(2)} ms。`
     : `已按 ${tempo} tick/s 量化，最大起音偏差 ${(maxError * 1000).toFixed(2)} ms。` });
+  if (maxClockDrift >= .001) {
+    // TimeMap integration and wire arithmetic can land either side of an
+    // exact half (e.g. 85.625 ms). Stabilize *display* within 10 picoseconds;
+    // never round an event, column, tempo or comparison to this tolerance.
+    const ms = (seconds: number) => (Math.round(Math.abs(seconds) * 100000 + 1e-6) / 100).toFixed(2);
+    const where = Math.abs(maxOnsetShift) < .000005 ? '' : `（格号 ${shiftedColumn}，比原谱${maxOnsetShift < 0 ? '早' : '晚'}）`;
+    diagnostics.push({ severity: 'warning', code: 'nbs-playback-drift',
+      message: `按${usesTempoChanger ? '写入的 Tempo Changer ' : '文件头速度'}播放，同格时间偏差最大 ${ms(maxClockDrift)} ms。计入网格取整后，最大起音偏差 ${ms(maxOnsetShift)} ms${where}。` });
+  }
   if (correctedNotes) diagnostics.push({ severity: 'info', code: 'nbs-source-roundoff', message: `${correctedNotes} 个起音在组合片段几何的浮点误差上界内紧邻整数网格，已恢复该网格位置；未对直接源音符位置应用宽容差吸附。` });
   if (!musical && project.tempos.length > 1) diagnostics.push({ severity: 'info', code: 'nbs-tempo-baked', message: '速度变化已转换为绝对起音时间，再映射至 NBS 固定时间网格。' });
   if (notes.some(n => n.height !== 0)) diagnostics.push({ severity: 'warning', code: 'nbs-height', message: 'NBS 不支持上下空间位置；高度信息保留在 NBSX 母版中。' });
@@ -378,7 +494,7 @@ export function exportNbs(project: Project, version: 4 | 5 | 6 = 5, timingMode: 
     w.u16(0);
   }
   w.u16(0);
-  for (const row of rows) { w.str(row.name); w.u8(0); w.u8(100); w.u8(100); }
+  for (const row of rows) { w.str(row.name); w.u8(0); w.u8(row.volume ?? 100); w.u8(row.pan ?? 100); }
   w.u8(custom.length + Number(usesTempoChanger));
   for (const ins of custom) {
     w.str(ins.name); w.str(project.assets.find(a => a.id === ins.assetId)?.name ?? `${ins.id}.ogg`);

@@ -9,7 +9,7 @@ const attaching = !!flag('--node-port');
 const freePort = () => new Promise((resolve, reject) => { const server = net.createServer(); server.on('error', reject); server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)); }); });
 const nodePort = Number(flag('--node-port') ?? await freePort()), browserPort = Number(flag('--browser-port') ?? await freePort());
 const version = JSON.parse(await readFile('package.json')).version;
-const executable = path.resolve(flag('--exe') ?? `release/${version}/EX-NoteBlock-Studio-${version}-x64-portable.exe`);
+const executable = path.resolve(flag('--exe') ?? `release/${version}/NeoNBS-${version}-x64-portable.exe`);
 const profile = path.resolve('.local/portable-test-profile'); await mkdir(profile, { recursive: true });
 let processHandle;
 if (!attaching) {
@@ -45,8 +45,13 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.sample-dot.loaded').length >= 16);
   console.log(JSON.stringify({ stage: 'portable-samples-loaded' }));
   const command = name => evaluateMain(`require('electron').BrowserWindow.getAllWindows()[0].webContents.send('menu',${JSON.stringify(name)})`);
-  await command('duplicate'); await page.waitForFunction(() => document.querySelectorAll('[data-testid=region]').length === 5);
-  await command('undo'); await page.waitForFunction(() => document.querySelectorAll('[data-testid=region]').length === 4);
+  await page.getByRole('button', { name: '新建工程', exact: true }).click();
+  await page.getByRole('menuitem', { name: '帮助', exact: true }).click();
+  await page.getByRole('menuitem', { name: '打开示例工程 · 欢乐颂' }).click();
+  await page.getByTestId('region').first().click({position:{x:24,y:12}});
+  const regionCount = await page.getByTestId('region').count();
+  await command('duplicate'); await page.waitForFunction(count => document.querySelectorAll('[data-testid=region]').length === count, regionCount + 1);
+  await command('undo'); await page.waitForFunction(count => document.querySelectorAll('[data-testid=region]').length === count, regionCount);
   const target = path.resolve('.local/portable-roundtrip.nbsx');
   await evaluateMain(`require('electron').dialog.showSaveDialog=async()=>({canceled:false,filePath:${JSON.stringify(target)}})`);
   await command('save'); await page.waitForFunction(() => document.querySelector('.status-message').textContent.includes('已保存'));

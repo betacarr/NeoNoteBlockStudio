@@ -28,7 +28,7 @@ describe('GM source trigger display metadata', () => {
     const before=structuredClone(preset),rows=gmDrumRows(preset);
     expect(rows[0]).toMatchObject({mappingName:'自定义低音重击',range:'in'});
     expect(rows[66].range).toBe('out');expect(rows[100].range).toBe('mixed');
-    expect(rows[38].mappingName).toBe('未命名映射');expect(rows[37].range).toBe('unmapped');
+    expect(rows[38].mappingName).toBe('军鼓');expect(rows[37].range).toBe('unmapped');
     expect(preset).toEqual(before);
     preset.mappings[0].name='已更新映射名';preset.mappings[0].notes[0].midi=53;
     expect(gmDrumRows(preset)[0]).toMatchObject({mappingName:'已更新映射名',range:'mixed'});

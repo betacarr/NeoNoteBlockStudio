@@ -1,34 +1,40 @@
 # 发布验证
 
-## 0.1.60
+## 开发者验证入口
 
-- 两平台应用均由 `4a839ea79900e4e1ea92707587d19d8bac371b67` 构建并验收。发布标签相对该提交仅整理文档，已核对程序、依赖与打包脚本输入完全相同；文档提交不代表重新构建。
-- Windows 最终源码测试为 2347 项通过、3 项跳过；Mac 为 2349 项通过、1 项跳过。跳过项不作为已验证功能。
-- Windows 最终安装版／便携版实际验收已通过，具体检查和文件校验值以发布附件 `windows-verification.json` 为准。
-- Apple Silicon 最终包在 macOS 27.0.1 完成正式 9 项检查：DMG 安装与 ZIP CRC、Mac 窗口和 Command 操作、默认音色、诊断、工程生命周期、MIDI、NBS、原生玻璃，以及安装后智能速度和使用后签名。全部通过，记录见 `macos-verification-arm64.json`；报告源码提交为 `4a839ea`。
-- 本次只分发 Windows x64 与 Apple Silicon；Intel 不分发。RC1 冻结前的 Intel／Rosetta 和音频试用结果不作为本次最终包验收；Linux 未测试。
-- 可选音频组件及分轨模型不随基础包安装。单个鼓件和子混音为支持的操作，独立铙钹提取暂不可用。历史短素材／开发环境的性能或推理检查不能当作最终包完整曲目、人耳质量或全部设备验收。
-- 当前机器上的软件验收不能替代真实音频设备、硬件 MIDI、各 Windows DPI／系统版本组合或全部最低系统版本的实机检查。
-- Mac 采用 ad-hoc 签名，未做 Developer ID 签名与公证；物理 Intel Mac、最低系统版本覆盖、硬件音频／MIDI及完整长曲不在本次声明范围内。
-- 安装与复核步骤见 [Windows 构建与验收](windows-release.md) 和 [macOS 说明](macos.md)。
+| 改了什么 | 从哪里运行 | 命令（依次执行） | 通过条件 |
+| --- | --- | --- | --- |
+| 初始化干净检出 | 新检出的仓库根目录，Node 24、npm，联网 | `npm ci` | 使用锁文件安装成功。安装脚本下载并校验对应的官方 Electron。CI 另配 Java 17。 |
+| 常规源码 | 已安装依赖的仓库根目录 | `npm test` → `npm run build` | 测试零失败；TypeScript、Vite 和 Electron 均构建成功。私有 FLP 对照的跳过条件见下文。 |
+| 删轨、焦点、相关播放 | Windows x64 桌面会话，仓库根目录 | `npx vitest run tests/track-delete-audio.test.ts tests/app-track-management.test.ts` → `npm run build` → `node scripts/smoke-track-delete.mjs` | 两个套件通过，Electron 报告为 `passed` 且无渲染错误。另改排序或新增轨道时，加跑 `npx vitest run tests/app-track-order.test.ts`。 |
+| 发布源码、历史、第三方材料 | 仓库根目录 | 暂存后 `npm run audit:publication`；指定提交时 `npm run audit:publication -- --ref <完整提交号>` | 退出码 0 且 0 issues。PR 工作流审查分支提交，测试和构建运行在 GitHub 检出的合并结果上。 |
+
+首次测试或构建会按 [清单](../third_party/minecraft-samples/manifest.json) 从 Mojang 下载元数据和 20 个 Minecraft Java 26.3 默认采样，验证事件映射、尺寸和哈希，缓存于 `.local/minecraft-preview-*`。桌面删轨脚本自行生成工程、WAV 和临时用户配置，最后输出本次 `report.json` 路径。基础检查配置见 [Source checks](../.github/workflows/source-checks.yml)。
+
+### 删轨场景与断言
+
+下表中的英文为测试名或桌面 JSON 报告条目。命令和模型所在文件见 [开发版删轨规则](track-deletion.md#修改规则与验证)。
+
+| 场景 | 可直接导入运行的测试 | 需要 Electron 的报告条目 |
+| --- | --- | --- |
+| 分轨组、共享资源与锁定 | `deletes a nonempty collapsed group and all children together, preserving audio resources`；`rejects the whole group when a child is locked, with no partial removal` | `Locked child prevents partial group deletion`；`Save/reopen preserves restored audio references; original disk audio bytes are untouched` |
+| 撤销、重做、选择及空工程 | `deletes the current track in one transaction, pins MIDI channels and restores both selections`；`restores the audio group, child mix and clip references through undo and redo` | `Group deletion, one undo, save and reopen restore the complete project`；`Add a new track to the empty arrangement` |
+| 目标与焦点 | `prefers an explicit target and keeps a surviving primary and its notes`；`preserves project, selection and redo for a … target` | `Explicit right-click/keyboard target cannot delete the previously selected track`；`Holding Delete keeps the adjacent focused header intact`；`Delete in text edits text without deleting tracks` |
+| 播放与持久化 | `round-trips an empty project and restores the final track with its selected notes`；组测试验证音频引用 | `Deleting a playing group removes its actual output while the surviving track continues`；`Deleting the last sounding audio track stops transport/source and undo restores its clip`；保存重开条目同时核对音频字节 |
+
+### 专项素材与设备
+
+- 私有 FLP 对照用例从 `NBSX_FLP_FIXTURE`、`NBSX_FLP_ORACLE` 和 `NBSX_FLP2NBS_CATALOG` 取工程、参考结果和目录。三份材料齐备时随 `npm test` 执行。
+- 分轨推理、模型下载和 CUDA 性能验收按 [音频分析说明](audio-assist.md) 准备模型、Python 运行时、相应语料或 GPU，再运行对应专项。物理 MIDI 设备、原版声音对照及 macOS 分发验收按目标设备和系统单独记录。
 
 ## 0.1.59 合并版本
-
-Windows 分发包在独立干净目录基于 `a70e2b6` 重建，包含“不保存退出”修复；Mac 应用基于 `f995c19`，验收脚本为 `4fa675c`。已逐项核对两者的应用构建输入相同，后续仅修改验收脚本和发布文档。两平台来源及分发文件哈希分别记录在 `windows-verification.json` 和 `macos-verification.json`；完整附件校验值见 `SHA256SUMS.txt`。
 
 - 合并后的单元与组件测试：105 个测试文件通过，2036 项通过，1 项因缺少私人语料跳过；类型检查和生产构建通过。
 - Windows x64 安装版／便携版重新构建，分发检查逐一验证官方采样与来源说明，不含私人工程、开发路径、源码映射和游戏客户端。
 - 实际 Windows 程序在断网、禁止游戏资源与原生渲染的条件下，20 条乐器轨道与总输出均有信号；工程启动／二次打开、恢复保存、取消关闭和保存后关闭通过。
 - 合并后的主程序帮助菜单通过正常导出、两阶段取消、渲染界面崩溃后导出及日志目录不可写时的内存导出检查，诊断包记录新的官方采样库标识。
 - Windows 安装版实际安装、核对程序内容、默认播放、日志导出和卸载检查通过；本次检查使用独立目录，保留日常用户数据。
-- Windows 安装副本通过取消退出、放弃修改退出及保存关闭；放弃退出不弹保存选择器，原保存文件逐字节不变。便携版从实际 EXE 启动，核对程序内容、20 种默认音色、片段独立复制／撤销及工程保存。
-- Windows 完整曲目工作流完成 11 组检查、8 段软件音频采集和 WAV／NBS／MIDI 三种导出。官方示例保留 5838 个 NBS 音符，MIDI 逐项匹配 5304 个可发声音符；534 个零力度音符按 MIDI 规则不计作发声事件，仍保存在 NBSX／NBS 中。
-- 通用工作流验收脚本按系统选择 Ctrl 或 Command，不再将 Mac 按键用于 Windows；保存文件与独立导出读回断言保持。该修正不改变应用或两平台受检安装包。
-- 2026-10-27，macOS 27.0.1、Apple Silicon：0.1.59 的 arm64 与 x64 DMG 均挂载为只读映像，将程序复制到隔离安装目录并推出映像后实际运行；内容与受审构建一致，代码签名完整性和 ZIP CRC 检查通过。
-- 两架构均通过窗口关闭／重开、Command 操作、LaunchServices 文件打开、20 种默认音色软件电平、诊断导出（包括渲染崩溃及日志目录不可写）、工程恢复、取消／放弃／保存退出、MIDI／NBS 读写检查。Intel x64 在 Apple Silicon 上通过 Rosetta 运行，未在物理 Intel Mac 上验收。
-- Mac 分发包的 `macos-verification.json` 记录应用源码 `f995c19`、验收脚本 `4fa675c`、14 项双架构检查及四个分发文件的 SHA-256。摘要 `sourceCommit` 指向验收时的 HEAD；应用构建输入仍与 `f995c19` 一致。真实音频设备、硬件 MIDI、物理 Intel Mac 和全部最低系统版本兼容性不在本次验收范围。
-- 两处验收脚本修正保留原断言：异步发起窗口关闭后等待关闭事件，并在播放前开始观察短暂音量峰值；没有修改应用代码或放宽通过条件。
-- harp 译名调整、NBS 相邻同乐器层合轨及其他 FL MIDI 通道映射属于后续工作，不包含在 0.1.59 中。
+- macOS 合并版本的双架构分发包需在 Mac 重新构建和检查；尚未用下方旧适配分支的验收代替 0.1.59 实测。
 
 下方保留此前各版本实际验收范围，不能代替新构建的验收。
 

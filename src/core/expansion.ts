@@ -37,6 +37,35 @@ export function loopNoteCycles(noteTick: number, period: number, offset: number,
   return { first, last };
 }
 
+/** Actual message occurrences, including a terminal release but not the next loop's start. */
+export function messageCycles(tick: number, period: number, offset: number, length: number, endExclusive: boolean) {
+  const local = (cycle: number) => tick + cycle * period - offset;
+  const insideEnd = (cycle: number) => endExclusive ? local(cycle) < length : local(cycle) <= length;
+  const sourceEnd = offset + length;
+  let maximum = Math.max(0, Math.ceil(sourceEnd / period) - 1);
+  let first = Math.max(0, Math.ceil((offset - tick) / period));
+  let last = Math.max(-1, endExclusive ? Math.ceil((sourceEnd - tick) / period) - 1 : Math.floor((sourceEnd - tick) / period));
+  // Schema coordinates are <= 1e12 and period >= 1: quotient rounding is less
+  // than one cycle. Check neighbouring integers against the emitted expression,
+  // rather than letting a large offset or fractional period lose an endpoint.
+  for (let correction = 0; correction < 2; correction++) {
+    if (maximum > 0 && maximum * period >= sourceEnd) maximum--;
+    else if ((maximum + 1) * period < sourceEnd) maximum++;
+    else break;
+  }
+  for (let correction = 0; correction < 2; correction++) {
+    if (first > 0 && local(first - 1) >= 0) first--;
+    else if (local(first) < 0) first++;
+    else break;
+  }
+  for (let correction = 0; correction < 2; correction++) {
+    if (last >= 0 && !insideEnd(last)) last--;
+    else if (insideEnd(last + 1)) last++;
+    else break;
+  }
+  return { first, last: Math.min(last, maximum), maximum };
+}
+
 /** Count playable occurrences without visiting silent cycles or allocating events. */
 export function expansionError(project: Project, includeMuted = true, overlay?: ExpansionTimingOverlay): string | undefined {
   const patterns = new Map(project.patterns.map(pattern => [pattern.id, pattern]));
@@ -45,12 +74,13 @@ export function expansionError(project: Project, includeMuted = true, overlay?: 
   let total = 0;
   for (const region of project.regions) {
     const pattern = patterns.get(region.patternId), track = tracks.get(region.trackId);
-    if (!pattern || !track || !includeMuted && (track.muted || solo && !track.solo)) continue;
+    if (!pattern || !track || !includeMuted && (region.muted || track.muted || solo && !track.solo)) continue;
     const length = region.id === overlay?.regionId && overlay.regionLength !== undefined ? overlay.regionLength : region.length;
     const sourceLength = pattern.id === overlay?.patternId && overlay.patternLength !== undefined ? overlay.patternLength : pattern.length;
     if (!finite(length, 1) || !finite(region.offset) || !finite(sourceLength, 1)) return '片段长度、源长度或偏移超过工程范围。';
     const period = Math.max(1, sourceLength);
     for (const note of pattern.notes) {
+      if (!includeMuted && note.muted) continue;
       const tick = pattern.id === overlay?.patternId && overlay.noteTick !== undefined && overlay.noteIds?.has(note.id) ? overlay.noteTick : note.tick;
       if (!finite(tick)) return '音符开始时间超过工程范围。';
       if (region.loop) {

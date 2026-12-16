@@ -1,0 +1,52 @@
+.drum-quick {
+  position:fixed; margin:0; inset:auto; padding:0; width:min(600px, 100vw - 16px);
+  max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow:auto;
+  background:var(--panel, var(--bg-canvas)); color:var(--fg-primary); font:inherit; font-size:13px;
+  border:1px solid var(--border-strong); border-radius:var(--radius-island);
+  box-shadow:0 12px 38px #0007;
+}
+.drum-quick[open] { display:grid;grid-template-columns:minmax(0,1fr) 236px }
+.drum-quick::backdrop {background:transparent}
+.drum-quick form { padding:15px;min-width:0 }
+.drum-quick-line,.drum-quick-actions,.drum-quick button:not(.instrument-item),.drum-voice,.drum-quick-ref {
+  display:flex;align-items:center;gap:6px;
+}
+.drum-quick-line { justify-content:space-between;min-height:28px }
+.drum-quick-line strong { font-size:15px }
+.drum-quick-ref,.drum-quick-line span { font-size:12px;color:var(--fg-secondary) }
+.drum-quick form>label { display:grid;gap:6px;margin:12px 0;font-size:12px;color:var(--fg-secondary) }
+.drum-quick :is(input,select,button) { font:inherit;min-width:0 }
+.drum-quick form :is(input,select),.drum-quick .drum-voice {
+  padding:6px 8px;color:var(--fg-primary);background:var(--bg-well);border:1px solid var(--border-strong);
+  border-radius:var(--radius-control);height:34px
+}
+.drum-quick form button { padding:6px;min-height:28px;justify-content:center;white-space:nowrap }
+.drum-quick :focus-visible { outline:1px solid var(--focus-ring);outline-offset:-1px }
+.drum-quick :invalid:not(form),.drum-quick [role="alert"] {color:var(--state-warning)}
+.drum-quick-hits { max-height:180px;overflow:auto;scrollbar-width:thin }
+.drum-quick-row { display:grid;grid-template-columns:minmax(0,1fr) 76px 38px 28px;gap:6px;align-items:center;margin:6px 0 }
+.drum-quick-row>span {font-size:12px}
+.drum-quick form .drum-voice {justify-content:flex-start;height:38px}
+.drum-voice span {overflow:hidden;text-overflow:ellipsis;flex:1;text-align:left}
+.drum-quick form .drum-voice[aria-pressed=true],.drum-preset-dialog .drum-voice[aria-pressed=true] {
+  background:var(--glass-active);border-color:var(--accent-border);color:var(--fg-primary)
+}
+.drum-quick-actions {border-top:1px solid var(--border-strong);margin-top:12px;padding-top:12px;font-size:12px}
+.drum-quick-actions button:nth-child(3) {margin-left:auto}
+.drum-quick-actions button.primary {background:var(--accent);color:var(--accent-fg);padding:6px 14px}
+.drum-library {display:flex;flex-direction:column;gap:8px;min-height:0;min-width:0;background:var(--bg-well);padding:12px;border-left:1px solid var(--border-strong)}
+.drum-library .instrument-list {flex:1 1 0;min-height:0;overflow:auto;scrollbar-width:thin}
+.drum-library .instrument-item {justify-content:flex-start;gap:9px}
+.drum-library .search {margin:0!important}
+.drum-library .search input {min-width:0;color:var(--fg-primary)}
+.drum-preset-nav > *, .drum-trigger-list > button {flex-shrink:0}
+.drum-preset-nav > button:has(strong) {height:auto;min-height:48px}
+.drum-preset-nav > button strong {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.drum-preset-layout[data-picker=true] {grid-template-columns:210px minmax(0,1fr) 224px}
+@media(max-width:950px){.drum-preset-layout[data-picker=true]{grid-template-columns:160px minmax(0,1fr) 175px}}
+@media(max-width:590px){
+  .drum-quick[open]{grid-template-columns:minmax(0,1fr)}
+  .drum-quick form {padding:10px}
+  .drum-library {height:280px}
+  .drum-quick-actions {flex-wrap:wrap}
+}

@@ -65,7 +65,7 @@ export function appendAudioResult(project: Project, result: AudioAssistResult, s
   const target = targetTrackId ? project.tracks.find(t => t.id === targetTrackId) : undefined;
   if (targetTrackId && (!target || target.kind !== 'audio' || target.audioGroup || target.locked)) throw new Error('请选择未锁定的普通音频轨道。');
   const track = target ?? newAudioTrack(project, workspace.name, '#94bea7');
-  const clip: AudioClip = { id: crypto.randomUUID(), trackId: track.id, assetId: workspace.sourceAssetId, name: workspace.name, start, offsetSeconds: 0, durationSeconds: workspace.duration, ...(workspace.tempoAnalysis && { tempoAnalysis: { ...workspace.tempoAnalysis } }) };
+  const clip: AudioClip = { id: crypto.randomUUID(), trackId: track.id, assetId: workspace.sourceAssetId, name: workspace.name, start: Math.round(start), offsetSeconds: 0, durationSeconds: workspace.duration, ...(workspace.tempoAnalysis && { tempoAnalysis: { ...workspace.tempoAnalysis } }) };
   mergeAudioAssets(project, result.assets.filter(asset => asset.id === clip.assetId));
   if (!target) project.tracks.push(track);
   (project.audioClips ??= []).push(clip);

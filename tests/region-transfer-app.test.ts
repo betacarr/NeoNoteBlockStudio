@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { readFileSync } from 'node:fs';
 import { transformSync } from 'esbuild';
@@ -77,13 +78,13 @@ function fixture(shared = false) {
       playbackMode: 'realtime', finishHeld: { current: vi.fn() },
       keysHeld: { current: new Map() }, engine: { position: () => undefined }, editorDocumentKey: 7, saveNbsx,
       window: { desktop }, setFilePath: (value: string) => { state.filePath = value; }, setRecovery: vi.fn() };
-    return Function(...Object.keys(scope), `${code}\nreturn {selectRegion,changeRegion,commit,undo,redo,save};`)(...Object.values(scope)) as Functions;
+    return appCallback(scope, `${code}\nreturn {selectRegion,changeRegion,commit,undo,redo,save};`) as Functions;
   };
   const selection = () => normalizeEditorSelection(projectRef.current, { trackId: state.selectedTrack, regionId: state.selectedRegion, noteIds: [...state.selectedNotes], focus: state.focus });
   const selector = () => {
     const project = projectRef.current, region = project.regions.find(item => item.id === state.selectedRegion)!, track = project.tracks.find(item => item.id === region.trackId)!;
     const scope = { ...noteOnlyAppHarnessBoundaries(), project, region, track, selectedRegions: state.selectedRegions, regionGroupIssue: '', changeRegion: render().changeRegion, element };
-    return Function(...Object.keys(scope), selectorCode)(...Object.values(scope)) as Element;
+    return appCallback(scope, selectorCode) as Element;
   };
   return { initial, before, sourceTrack, destination, originalRegion, projectRef, savedSnapshot, numberEditOwner, history, future, state, setProject, stop, setMessage, files, desktop, render, selection, selector };
 }
@@ -95,7 +96,7 @@ describe('App region transfer, selection, history and desktop save (isolated act
     // Match the existing RegionClip pointerdown selection before pointerup commit.
     test.render().selectRegion(test.originalRegion); test.state.focus = 'arrangement';
     test.render().changeRegion(test.originalRegion.id, { start: 960.5, trackId: test.destination.id });
-    const expected = structuredClone(test.before); Object.assign(expected.regions[0], { start: 960.5, trackId: test.destination.id });
+    const expected = structuredClone(test.before); Object.assign(expected.regions[0], { start: 961, trackId: test.destination.id });
     delete expected.patterns[0].notes[0].midiSource!.offSourceTrack;
     expect(withoutTimestamp(test.projectRef.current)).toEqual(withoutTimestamp(expected));
     expect(test.selection()).toEqual({ trackId: test.destination.id, regionId: test.originalRegion.id, noteIds: [], focus: 'arrangement' });

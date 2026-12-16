@@ -154,3 +154,4 @@ describe('model downloads with controlled loopback fixtures only', () => {
     expect((await new AudioModelDownloader(root, manifest, undefined, { retryDelayMs: 1, maxRetries: 2 }).download(1, confirmed)).state).toBe('ready'); expect(requests()).toBe(3);
   }));
 });
+

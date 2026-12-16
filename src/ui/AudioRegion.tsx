@@ -11,7 +11,7 @@ import { audioWaveformPath } from './audio-waveform';
 import { captureEditorPointer } from './pointer-capture';
 
 type AudioDrag = {
-  pointer: number; x: number; scroll: number; origin: number; owner: Project;
+  pointer: number; x: number; y: number; scroll: number; origin: number; owner: Project;
   scale: number; step: number; edge?: AudioTrimEdge; stop: () => void;
 };
 
@@ -61,7 +61,7 @@ export function AudioRegion({ project, clip, scale, peaks, meter, step, onMove, 
   return <div role="button" tabIndex={0} aria-label={`音频片段 ${clip.name}`} aria-pressed={selected}
     data-audio-clip-id={clip.id} data-start-tick={clip.start} data-offset-seconds={clip.offsetSeconds} data-duration-seconds={clip.durationSeconds}
     data-muted={!!clip.muted} className={`audio-region${clip.muted ? ' clip-muted' : ''}${selected ? ' selected' : ''}`}
-    style={{ left: shown.start * scale, width, '--region-color': track.color } as React.CSSProperties}
+    style={{ left: shown.start * scale, width, '--track-color': track.color } as React.CSSProperties}
     title={`${clip.name} · ${clip.durationSeconds.toFixed(2)} 秒${clip.tempoAnalysis ? ` · ${clip.tempoAnalysis.bpm} BPM` : ''}${clip.muted ? ' · 片段已静音' : ''}。拖动下缘两端调整范围，右键打开片段菜单。`}
     onContextMenu={event => {
       event.preventDefault(); event.stopPropagation();
@@ -73,7 +73,7 @@ export function AudioRegion({ project, clip, scale, peaks, meter, step, onMove, 
       if (event.key === 'Escape' && drag.current) {
         event.preventDefault(); event.stopPropagation(); cancel();
       } else if (event.key === 'Enter') {
-        event.preventDefault(); onSelect?.(event.shiftKey);
+        event.preventDefault(); onSelect?.(event.shiftKey || event.ctrlKey || event.metaKey);
       } else if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
         event.preventDefault();
         if (!selected) onSelect?.();
@@ -85,13 +85,14 @@ export function AudioRegion({ project, clip, scale, peaks, meter, step, onMove, 
     onPointerDown={event => {
       if (event.button !== 0 || drag.current) return;
       event.preventDefault(); event.stopPropagation();
-      if (!selected || event.shiftKey || track.locked) onSelect?.(event.shiftKey);
-      if (track.locked || event.shiftKey) return;
+      const additive = !!(event.shiftKey || event.ctrlKey || event.metaKey);
+      if (!selected || additive || track.locked) onSelect?.(additive);
+      if (track.locked || additive) return;
       const edge = (event.target as HTMLElement).closest<HTMLElement>('[data-audio-trim]')?.dataset.audioTrim as AudioTrimEdge | undefined;
       if (edge && selected) onSelect?.();
       event.currentTarget.focus({ preventScroll: true });
       const active: AudioDrag = {
-        pointer: event.pointerId, x: event.clientX, scroll: event.currentTarget.closest('.arrangement-scroll')?.scrollLeft ?? 0,
+        pointer: event.pointerId, x: event.clientX, y: event.clientY, scroll: event.currentTarget.closest('.arrangement-scroll')?.scrollLeft ?? 0,
         origin: edge === 'end' ? audioClipEnd(project, clip) : clip.start, owner: project, edge, scale, step, stop: () => {},
       };
       drag.current = active;
@@ -117,11 +118,15 @@ export function AudioRegion({ project, clip, scale, peaks, meter, step, onMove, 
         if (tick !== active.origin) onTrim?.(clip.id, active.edge, tick);
         return;
       }
-      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      if (tick === clip.start && Math.abs(event.clientY - active.y) < 2) {
+        if (selected) onSelect?.();
+        return;
+      }
+      const hit = event.currentTarget.ownerDocument.elementFromPoint(event.clientX, event.clientY);
       if (onChordDrop && hit?.closest('[data-chord-track]')) { onChordDrop(); return; }
-      const target = hit?.closest('[data-track-id]')?.getAttribute('data-track-id') ?? clip.trackId;
+      const target = hit?.closest('.arrangement-lane')?.getAttribute('data-track-id');
       const row = project.tracks.find(t => t.id === target);
-      if (Number.isFinite(tick) && row?.kind === 'audio' && !row.audioGroup && !row.locked && (tick !== clip.start || target !== clip.trackId)) onMove(clip.id, tick, target);
+      if (Number.isFinite(tick) && row?.kind === 'audio' && !row.audioGroup && !row.locked && (tick !== clip.start || target !== clip.trackId)) onMove(clip.id, tick, row.id);
       else if (selected) onSelect?.();
     }}
     onPointerCancel={event => { if (drag.current?.pointer === event.pointerId) cancel(); }}

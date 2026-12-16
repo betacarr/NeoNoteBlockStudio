@@ -35,7 +35,7 @@ function fixture({ focus = 'piano', locked = false, ids = 'valid', snap = 16, ti
     const next = produce(previous, draft => { const target = draft.patterns[0], notes = change(target.notes); if (!notesUnchanged(target.notes, notes)) target.notes = notes; });
     if (next !== previous) { state.history.push(previous); state.project = next; state.future = []; }
   });
-  const scope = { focus, track, pattern, selectedNotes, project, preferences: { snap }, sourceOrigin, meterMap: createMeterMap(project), canEditSelectedNotes, changeSelectedNotes, moveSelectedNotes, editNotes };
+  const scope = { multi: undefined, focus, track, pattern, selectedNotes, project, preferences: { snap }, sourceOrigin, meterMap: createMeterMap(project), canEditSelectedNotes, changeSelectedNotes, moveSelectedNotes, editNotes };
   const commands = Function(...Object.keys(scope), `${commandCode}\n${tableCode}\nreturn { moveNoteSelection, nudgeNoteSelection, quantizeNoteSelection, editorCommands };`)(...Object.values(scope)) as {
     moveNoteSelection: (tick: number, pitch?: number) => void; nudgeNoteSelection: (direction: number, beat?: boolean) => void;
     quantizeNoteSelection: () => void; editorCommands: Record<string, () => void>;

@@ -13,9 +13,12 @@ const versions = [4, 5, 6] as const;
 function fixture(bpm = 120, ticks = [0, 240, 480, 720, 960]) {
   const project = createProject('Musical NBS grid'); project.ppq = 480; project.tempos = [{ tick: 0, bpm }];
   project.patterns[0].length = 600000; project.regions[0].length = 600000;
-  project.patterns[0].notes = ticks.map((tick, index) => ({ ...newNote(tick, 60 + index, 23.125), velocity: .8 }));
+  project.patterns[0].notes = ticks.map((tick, index) => ({ ...newNote(tick, 60 + index, 23), velocity: .8 }));
   return project;
 }
+// Exercise the exporter's low-level handling of fractional source snapshots
+// without using an editor constructor that rounds to the project tick grid.
+const rawNote = (tick: number, midi: number, duration = 240) => ({ ...newNote(0, midi), tick, duration });
 function read(bytes: Uint8Array) {
   const song = fromArrayBuffer(Uint8Array.from(bytes).buffer);
   const layers = song.layers.all.map(layer => ({ name: layer.name, notes: layer.notes.getTicks.map(tick => ({ tick, ...layer.notes.all[tick] })) }));
@@ -49,8 +52,8 @@ describe('fixed musical NBS placement, independently read from v4/v5/v6 bytes', 
     expect(result.diagnostics.some(item => item.code === 'nbs-quantization')).toBe(false);
   });
 
-  it.each([21, 27, 480, 960, 32767])('uses PPQ %s as a ratio, preserving fractional half beats', ppq => {
-    const project = fixture(); project.ppq = ppq; project.patterns[0].notes = [0, ppq / 2, ppq, ppq * 1.5].map(tick => newNote(tick, 66));
+  it.each([21, 27, 480, 960, 32767])('uses PPQ %s as a ratio for the nearest integer tick to each half beat', ppq => {
+    const project = fixture(); project.ppq = ppq; project.patterns[0].notes = [0, ppq / 2, ppq, ppq * 1.5].map(tick => newNote(Math.round(tick), 66));
     expect(read(exportNbs(project, 5, 'bpm-7.5').bytes).music.map(note => note.tick)).toEqual([0, 4, 8, 12]);
   });
 
@@ -62,20 +65,33 @@ describe('fixed musical NBS placement, independently read from v4/v5/v6 bytes', 
   });
 
   it('keeps direct near-boundary and tiny decimal values strictly below the next grid', () => {
-    const project = fixture(); project.ppq = 1; project.patterns[0].notes = [.49999999999999994, .5, .5 - 1e-10, 5e-324].map(tick => newNote(tick, 66));
+    const project = fixture(); project.ppq = 1; project.patterns[0].notes = [.49999999999999994, .5, .5 - 1e-10, 5e-324].map(tick => rawNote(tick, 66));
     const actual = read(exportNbs(project, 5, 'bpm-7.5').bytes);
     expect(actual.music.map(note => note.tick)).toEqual([0, 3, 3, 4]);
   });
 });
 
 describe('musical source arithmetic at split and cancellation boundaries', () => {
-  it('keeps original and fractionally split source on the same literal grid', () => {
+  it('keeps an editor split on the same export grid at integer tick positions', () => {
+    const project = fixture(120, [60, 119, 120, 180]);
+    Object.assign(project.regions[0], { start: 10, offset: 10, length: 200 });
+    const before = read(exportNbs(project, 5, 'bpm-7.5').bytes).music.map(note => note.tick);
+    expect(splitRegionGroup(project, new Set([project.regions[0].id]), 120)?.pairs).toHaveLength(1);
+    expect(validateProject(project)).toBe(project);
+    expect(project.regions[1].offset).toBe(120);
+    expect(read(exportNbs(project, 5, 'bpm-7.5').bytes).music.map(note => note.tick)).toEqual(before);
+  });
+
+  it('keeps legacy fractional split geometry on the same literal grid', () => {
     const project = fixture(); project.ppq = 1; project.patterns[0].length = 10;
-    project.patterns[0].notes = [newNote(4.4, 66, .2)];
+    project.patterns[0].notes = [rawNote(4.4, 66, .2)];
     Object.assign(project.regions[0], { start: .2, offset: .1, length: 7 });
     expect(read(exportNbs(project, 5, 'bpm-7.5').bytes).music.map(note => note.tick)).toEqual([36]);
-    expect(splitRegionGroup(project, new Set([project.regions[0].id]), 1.3)?.pairs).toHaveLength(1);
-    expect(project.regions[1].offset).toBe(1.2000000000000002);
+    const left = project.regions[0];
+    const splitAt = 1.3;
+    const elapsed = splitAt - left.start;
+    project.regions.push({ ...left, id: 'legacy-right', start: splitAt, offset: left.offset + elapsed, length: left.length - elapsed });
+    left.length = elapsed;
     const result = exportNbs(project, 5, 'bpm-7.5');
     expect(read(result.bytes).music.map(note => note.tick)).toEqual([36]);
     expect(result.diagnostics.some(item => item.code === 'nbs-source-roundoff')).toBe(true);
@@ -84,27 +100,27 @@ describe('musical source arithmetic at split and cancellation boundaries', () =>
 
   it('subtracts large original offsets before scaling without losing a fractional onset', () => {
     const project = fixture(); project.ppq = 1; project.patterns[0].length = 1e12;
-    project.patterns[0].notes = [newNote(1e12, 60), newNote(1e12 - .125, 64)];
+    project.patterns[0].notes = [newNote(1e12, 60), rawNote(1e12 - .125, 64)];
     Object.assign(project.regions[0], { start: .125, offset: 1e12 - .125, length: 2 });
     expect(read(exportNbs(project, 5, 'bpm-7.5').bytes).music.map(note => note.tick)).toEqual([1, 2]);
   });
 
   it('does not absorb a genuine off-grid value outside the geometry ULP bound', () => {
-    const project = fixture(); project.ppq = 1; project.patterns[0].notes = [newNote(4.4 - 1e-9, 66)];
+    const project = fixture(); project.ppq = 1; project.patterns[0].notes = [rawNote(4.4 - 1e-9, 66)];
     Object.assign(project.regions[0], { start: .2, offset: .1, length: 7 });
     expect(read(exportNbs(project, 5, 'bpm-7.5').bytes).music.map(note => note.tick)).toEqual([35]);
   });
 
   it('retains original loop cycles and legacy far-source onsets', () => {
-    const project = fixture(); project.ppq = 1; project.patterns[0].length = 1.25; project.patterns[0].notes = [newNote(1000.125, 66)];
+    const project = fixture(); project.ppq = 1; project.patterns[0].length = 1.25; project.patterns[0].notes = [rawNote(1000.125, 66)];
     Object.assign(project.regions[0], { start: .125, offset: 1000.125, length: 4, loop: true });
     expect(read(exportNbs(project, 5, 'bpm-7.5').bytes).music.map(note => note.tick)).toEqual([1, 11, 21, 31]);
   });
 
   it('keeps same-column notes on distinct layers even when corrected mapping briefly reverses order', () => {
-    const project = fixture(); project.ppq = 1; project.patterns[0].notes = [newNote(.12499999999999997, 66)];
+    const project = fixture(); project.ppq = 1; project.patterns[0].notes = [rawNote(.12499999999999997, 66)];
     Object.assign(project.regions[0], { start: .1, offset: .1, length: 1 });
-    project.patterns.push({ id: 'direct', name: 'Direct positions', length: 1, notes: [newNote(.12499999999999999, 66), newNote(.125, 66)] });
+    project.patterns.push({ id: 'direct', name: 'Direct positions', length: 1, notes: [rawNote(.12499999999999999, 66), rawNote(.125, 66)] });
     project.regions.push({ ...project.regions[0], id: 'direct-region', patternId: 'direct', start: 0, offset: 0 });
     const actual = read(exportNbs(project, 5, 'bpm-7.5').bytes);
     expect(actual.music.map(note => note.tick)).toEqual([0, 1, 1]); expect(actual.layers).toHaveLength(2);

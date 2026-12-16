@@ -1,0 +1,41 @@
+.note-shape { display: grid; gap: 14px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.note-shape p { font-size: 12px; color: var(--fg-secondary); margin: 0; line-height: 1.6; }
+.note-shape p[role="alert"], .note-shape p.shape-warning { color: var(--state-warning); }
+.shape-nav, .shape-compare-controls, .shape-actions, .shape-inputs, .shape-inputs label, .shape-envelope > div {
+  display: flex; align-items: center; gap: 8px;
+}
+.shape-nav, .shape-compare-controls, .shape-inputs, .shape-actions { flex-wrap: wrap; }
+.shape-nav { gap: 4px; }
+.shape-nav button { padding-inline: 5px; }
+.shape-inputs.shape-dynamics {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 12px;
+}
+.shape-inputs.shape-dynamics label { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.shape-dynamics label > span { grid-column: 1 / -1; color: var(--fg-primary); }
+.shape-inputs.shape-dynamics input { width: 100%; }
+.shape-compare-controls button[aria-pressed="true"], .shape-nav button[aria-pressed="true"] {
+  color: var(--fg-primary); background: var(--glass-active); box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.shape-compare-controls span, .shape-nav span { margin-left: auto; color: var(--fg-secondary); }
+.shape-inputs { justify-content: space-between; }
+.shape-inputs button { display: inline-grid; place-items: center; padding: 5px; }
+.shape-inputs label { color: var(--fg-secondary); gap: 5px; }
+.shape-inputs input { width: 73px; min-width: 0; text-align: right; }
+.shape-inputs select { width: auto; min-width: 96px; }
+.shape-envelope, .shape-ends {
+  border-radius: var(--radius-card); border: 1px solid var(--border-subtle);
+  background: var(--bg-well); padding: 12px; display: grid; gap: 8px; color: var(--fg-secondary);
+}
+.shape-envelope svg { display: block; width: 100%; height: 106px; }
+.shape-envelope > div { justify-content: space-between; font-size: 11px; }
+.shape-envelope > div:first-child { justify-content: flex-start; gap: 16px; }
+.shape-envelope strong { color: var(--fg-primary); font-weight: 500; }
+.shape-scale { margin-left: auto; }
+.shape-envelope > div:first-child > :not(.shape-scale)::before {
+  content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px;
+}
+.shape-ends > div { display: grid; grid-template-columns: 1fr .8fr 1.5fr; gap: 8px; }
+.shape-ends > div > span:last-child { text-align: right; }
+.shape-ends > div:not(:first-child) { color: var(--fg-primary); }
+.shape-actions { gap: 8px; }
+.shape-actions span { margin-right: auto; color: var(--fg-secondary); }

@@ -47,11 +47,11 @@ export function applyRegionChords(project: Project, clip: AudioClip, cycle?: { s
   const tempo = createTempoMap(project), origin = tempo.seconds(clip.start);
   const chords: ChordRange[] = [];
   for (const chord of markers) {
-    const left = Math.max(chords.at(-1)?.end ?? clip.start, tempo.tick(origin + chord.start));
-    const right = tempo.tick(origin + chord.end);
+    const left = Math.max(chords.at(-1)?.end ?? clip.start, Math.round(tempo.tick(origin + chord.start)));
+    const right = Math.round(tempo.tick(origin + chord.end));
     if (right > left) chords.push({ name: chord.name, start: left, end: right });
   }
-  writeChordGroup(project, { name: clip.name, start: clip.start, end: tempo.tick(origin + clip.durationSeconds), chords }, cycle);
+  writeChordGroup(project, { name: clip.name, start: clip.start, end: Math.round(tempo.tick(origin + clip.durationSeconds)), chords }, cycle);
 }
 
 export function applyMidiRegionChords(project: Project, region: Region, name: string, cycle?: { start: number; end: number }) {
@@ -63,8 +63,8 @@ export function applyMidiRegionChords(project: Project, region: Region, name: st
 }
 
 function writeChordGroup(project: Project, range: ChordTrackGroup, cycle?: { start: number; end: number }) {
-  const start = Math.max(range.start, cycle?.start ?? range.start);
-  const end = Math.min(MAX_PROJECT_TICK, range.end, cycle?.end ?? range.end);
+  const start = Math.round(Math.max(range.start, cycle?.start ?? range.start));
+  const end = Math.round(Math.min(MAX_PROJECT_TICK, range.end, cycle?.end ?? range.end));
   if (end <= start) return;
   const chords = range.chords.flatMap(chord => intersect(chord, start, end));
   if (!chords.length) chords.push({ name: 'N.C.', start, end });
@@ -83,6 +83,7 @@ function placeChordGroup(groups: readonly ChordTrackGroup[], group: ChordTrackGr
 
 export function chordGroupEditRange(group: ChordTrackGroup, edit: ChordGroupEdit, tick: number) {
   if (!Number.isFinite(tick)) return;
+  tick = Math.round(tick);
   const length = group.end - group.start, minimum = Math.min(1, length);
   const source = group.trimSource ?? group;
   if (edit === 'trim-start') return {
@@ -143,6 +144,7 @@ function updateVisibleChords(group: ChordTrackGroup, chords: ChordRange[]) {
 
 export function insertGlobalChord(project: Project, start: number, end: number) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= MAX_PROJECT_TICK) return;
+  start = Math.round(start); end = Math.round(end);
   const groups = project.chordTrack ?? [];
   const group = groups.find(item => item.start <= start && start < item.end);
   if (group?.chords.some(chord => chord.start === start)) return;
@@ -206,31 +208,63 @@ export function applyGlobalChordsToMidi(project: Project, region: Region) {
   })).filter(chord => chord.end > chord.start);
 }
 
-function validRanges(ranges: ChordRange[], start: number, end: number) {
+function validRanges(ranges: ChordRange[], start: number, end: number, allowFractionalTicks: boolean) {
   return Array.isArray(ranges) && ranges.length <= MAX_CHORD_RANGES && ranges.every((range, index) => range
     && typeof range.name === 'string' && range.name.length > 0 && range.name.length <= 512
     && Number.isFinite(range.start) && Number.isFinite(range.end) && range.start >= start && range.end <= end
+    && (allowFractionalTicks || Number.isInteger(range.start) && Number.isInteger(range.end))
     && range.end > range.start && (index === 0 || range.start >= ranges[index - 1].end));
 }
 
-export function validateMidiRegionChords(region: Region) {
-  if (region.chords !== undefined && !validRanges(region.chords, 0, MAX_PROJECT_TICK * 2)) throw new Error('MIDI 片段和弦范围或顺序无效。');
+export function validateMidiRegionChords(region: Region, allowFractionalTicks = false) {
+  if (region.chords !== undefined && !validRanges(region.chords, 0, MAX_PROJECT_TICK * 2, allowFractionalTicks)) throw new Error('MIDI 片段和弦范围或顺序无效。');
 }
 
-export function validateChordTrack(value: ChordTrackGroup[] | undefined) {
+export function validateChordTrack(value: ChordTrackGroup[] | undefined, allowFractionalTicks = false) {
   if (value === undefined) return;
-  if (!validRanges(value, 0, MAX_PROJECT_TICK) || value.some(group => !validRanges(group.chords, group.start, group.end)))
+  if (!validRanges(value, 0, MAX_PROJECT_TICK, allowFractionalTicks)
+    || value.some(group => !validRanges(group.chords, group.start, group.end, allowFractionalTicks)))
     throw new Error('和弦轨范围或顺序无效。');
   for (const group of value) {
     const source = group.trimSource;
     if (source === undefined) continue;
     if (!source || !Number.isFinite(source.start) || !Number.isFinite(source.end)
+      || !allowFractionalTicks && (!Number.isInteger(source.start) || !Number.isInteger(source.end))
       || source.start > group.start || source.end < group.end || source.end - source.start > MAX_PROJECT_TICK
-      || !validRanges(source.chords, source.start, source.end)) throw new Error('和弦组的裁剪来源无效。');
+      || !validRanges(source.chords, source.start, source.end, allowFractionalTicks)) throw new Error('和弦组的裁剪来源无效。');
     const visible = source.chords.flatMap(chord => intersect(chord, group.start, group.end));
     if (visible.length !== group.chords.length || visible.some((chord, index) => {
       const saved = group.chords[index];
       return saved.start !== chord.start || saved.end !== chord.end || saved.name !== chord.name;
     })) throw new Error('和弦组的可见范围与裁剪来源不一致。');
   }
+}
+
+const fractionalRange = (range: Pick<ChordRange, 'start' | 'end'>) => !Number.isInteger(range.start) || !Number.isInteger(range.end);
+const roundRanges = (ranges: readonly ChordRange[]) => ranges.flatMap(chord => {
+  const start = Math.round(chord.start), end = Math.round(chord.end);
+  return end > start ? [{ ...chord, start, end }] : [];
+});
+
+/** Align saved chords from earlier NBSX writers while keeping the trim source and view consistent. */
+export function migrateChordTicks(project: Project): boolean {
+  let changed = false;
+  for (const region of project.regions) if (region.chords?.some(fractionalRange)) {
+    region.chords = roundRanges(region.chords);
+    changed = true;
+  }
+  if (project.chordTrack?.some(group => fractionalRange(group) || group.chords.some(fractionalRange)
+    || group.trimSource && (fractionalRange(group.trimSource) || group.trimSource.chords.some(fractionalRange)))) {
+    project.chordTrack = project.chordTrack.flatMap(group => {
+      const start = Math.round(group.start), end = Math.round(group.end);
+      if (end <= start) return [];
+      const source = group.trimSource;
+      if (!source) return [{ ...group, start, end, chords: roundRanges(group.chords) }];
+      const trimSource = { start: Math.round(source.start), end: Math.round(source.end), chords: roundRanges(source.chords) };
+      const chords = trimSource.chords.flatMap(chord => intersect(chord, start, end));
+      return [{ ...group, start, end, chords, trimSource }];
+    });
+    changed = true;
+  }
+  return changed;
 }

@@ -1,0 +1,30 @@
+.modal.wide:has(> .note-events) { width: min(850px,100%); }
+.note-events { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); font-variant-numeric:tabular-nums; }
+.note-events p { color:var(--fg-secondary); margin:0; font-size:11px; line-height:1.6; }
+.note-events p[role=alert] { color:var(--state-warning); }
+.note-events .event-detail { color:var(--fg-primary); font-size:12px; }
+.event-tools,.event-actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.event-tools input[type="search"] { flex:1; min-width:194px; }
+.event-tools select, .event-tools input[type="search"] { height:31px; }
+.event-actions > span { flex:1; color:var(--fg-secondary); }
+.event-grid { background:var(--bg-well); border:1px solid var(--border-subtle); border-radius:var(--radius-card); overflow:hidden; }
+.event-cols {
+  display:grid; grid-template-columns:minmax(68px,1fr) minmax(76px,1fr) minmax(100px,2.7fr) 82px 60px minmax(72px,1fr);
+  gap:8px; align-items:center; padding:0 13px;
+}
+.event-cols > span { min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.event-cols > span:is(:nth-child(2),:nth-child(5),:last-child) { text-align:right; }
+.event-cols > span:nth-child(3) { padding-left:10px; }
+.event-heading,.event-window { scrollbar-gutter:stable; }
+.event-heading {
+  color:var(--fg-secondary); font-size:11px; height:32px; background:var(--glass-control-hover);
+  overflow:hidden; border-bottom:1px solid var(--border-subtle);
+}
+.event-window { height:clamp(150px,35dvh,270px); overflow:auto; outline:none; overscroll-behavior:contain; overflow-anchor:none; }
+.event-window:focus-visible { box-shadow:inset 0 0 0 1px var(--focus-ring); }
+.event-row { position:absolute; width:100%; user-select:none; border-bottom:1px solid var(--border-subtle); }
+.event-row:hover { background:var(--glass-control-hover); }
+.event-row[aria-selected=true] { background:color-mix(in srgb,var(--accent) 19%,var(--bg-well)); }
+.event-row.current { box-shadow:inset 3px 0 var(--fg-secondary); }
+.event-window:focus-visible .event-row.current { box-shadow:inset 3px 0 var(--focus-ring); }
+.note-events .event-none { padding:24px; text-align:center; }

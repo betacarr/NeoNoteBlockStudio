@@ -26,7 +26,7 @@ timing.frame(tick, sampleRate)
 timing.frame(tick, sampleRate, { cycle, endTick })
 ```
 
-PPQ、BPM、tempo 边界和查询 tick，均按已保存 JavaScript 数字的最短可往返十进制表示解释成精确有理数。查询 tick 和循环 `endTick` 可以是有限非负小数；这保留了参考音频结束位置换算为非整数 tick 的路径。采样率是正安全整数，圈数是非负安全整数，超出安全整数的结果帧明确报错。相同 tick 的 tempo 仍由最后一条生效，公共 `events`、`seconds()`、`tick()` 和 NBSX 格式不变。
+工程保存的 PPQ、音符位置和 tempo 事件位置均为整数。计算音频帧时，BPM 和秒数可带小数，播放时钟也可在两个 tick 之间查询参考音频的精确结束时刻。帧换算按数字的最短可往返十进制表示计算，采样率与圈数须为安全整数。相同 tick 上的多个 tempo 事件由最后一条生效。
 
 将完整音乐时间记为 `T(tick)`。普通事件只对 `sampleRate × T(tick)` 做一次正数 half-up；循环事件先精确合成 `T(tick) + cycle × T(endTick)`，再做这一次舍入。不会先舍入每段、每圈或周期长度，也不添加 epsilon。生产请求同时携带整数 `frame`、音乐 `tick` 和兼容的 `time`；worker 优先使用整数帧，旧调用者仍可使用 `time`。
 

@@ -42,12 +42,12 @@ export function planAudioTempo(
   mode: SmartTempoMode, metronome = false, applyEstimate = false,
 ): AudioTempoPlan {
   const lead = visibleFirstBeat(clip);
-  if (lead === undefined) return { start: at };
+  if (lead === undefined) return { start: Math.round(at) };
   const bpm = clip.tempoAnalysis!.bpm, meter = createMeterMap(project), original = createTempoMap(project);
   const place = (timing: ReturnType<typeof createTempoMap>) => {
     let anchor = meter.barSnap(at);
     if (timing.seconds(anchor) + 1e-8 < lead) anchor = meter.barSnap(timing.tick(lead), 'ceil');
-    const start = Math.max(0, timing.tick(Math.max(0, timing.seconds(anchor) - lead)));
+    const start = Math.round(timing.tick(Math.max(0, timing.seconds(anchor) - lead)));
     return { start, anchor };
   };
   const placement = place(original);

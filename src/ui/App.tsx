@@ -1,13 +1,29 @@
+import { arrangementTrackVisibility } from '../core/arrangement-track-visibility';
+import { applyArrangementTrackAction, arrangementTrackStep, canArrangeGroup } from '../core/arrangement-track-groups';
+import { AgentActivity } from './AgentActivity';
+import { AgentPianoRoll } from './AgentPianoRoll';
+import { useAgentActivity } from './use-agent-activity';
+import { useAgentControl } from './use-agent-control';
+import { CommandPalette } from './CommandPalette';
+import { EditingGuide } from './EditingGuide';
+import type { ShapeStart } from '../core/command-search';
+import type { NoteRule } from '../core/note-filter';
+import { AgentSettings } from './AgentSettings';
+import { registry } from '../core/commands/registry';
+import { ProjectSession } from '../core/session/session';
+import { applyMixerTrack } from '../core/commands/domains/arrangement';
+import { executeTrackDelete } from '../core/track-delete-command';
 import { audioClipWithRange, audioSourceDuration, planAudioSplit, planAudioTrim, prepareAudioSplit, type AudioTrimEdge } from '../core/audio-region-edit';
-import { appendAudioResult, appendStemResult, audioClipEnd, audioTrackChildren, audioTrackParents, ARRANGEMENT_AUDIO_FORMATS, ARRANGEMENT_AUDIO_FORMAT_LABEL, AUDIO_DROP_MAX_BYTES, mergeAudioAssets } from '../core/audio-clips';
+import { appendAudioResult, appendStemResult, audioClipEnd, audioTrackParents, ARRANGEMENT_AUDIO_FORMATS, ARRANGEMENT_AUDIO_FORMAT_LABEL, AUDIO_DROP_MAX_BYTES, mergeAudioAssets } from '../core/audio-clips';
 import { MAX_AUDIO_EXPORT_REGIONS, type AudioRegionExportRequest } from '../core/audio-region-export';
 import { planAudioTempo, visibleFirstBeat, type AudioTempoAction } from '../core/audio-tempo';
+import { CommunityDialog, ProjectHub } from './ProjectHub';
 import { APP_NAME, APP_VERSION } from '../core/app-identity';
-import { availableAppearance, displayedAppearance } from '../core/appearance';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { availableAppearance } from '../core/appearance';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { produce } from 'immer';
-import { ArrowClockwise, ArrowCounterClockwise, ArrowsOut, Books, CaretDown, Circle, ClipboardText, Copy, Cursor, DownloadSimple, Eraser, FloppyDisk, FolderOpen, GearSix, Headphones, MagnifyingGlass, Metronome, Minus, MusicNotes, Pause, PencilSimple, PianoKeys, Play, Plus, Record, Repeat, Scissors, SidebarSimple, SkipBack, SkipForward, SlidersHorizontal, SpeakerHigh, Stack, Stop, Warning, Waveform, X } from '@phosphor-icons/react';
-import { AudioEngine, PROFILE_STATUS } from '../audio/engine';
+import { GridFour, Keyboard, MusicNotes, ArrowsOut, CaretDown, Circle, Copy, Cursor, DownloadSimple, Eraser, GearSix, Headphones, List, Metronome, Minus, PencilSimple, PianoKeys, Pause, Play, Plus, Record, Repeat, Scissors, SlidersHorizontal, SpeakerHigh, Stack, Stop, Warning, Waveform, X } from '@phosphor-icons/react';
+import { AudioEngine, nativeRenderIssue, PROFILE_STATUS } from '../audio/engine';
 import { loadBundledPreviewSamples, PREVIEW_SAMPLE_BANK } from '../audio/bundled-samples';
 import { recordDiagnostic, audioDiagnosticSnapshot } from './diagnostics';
 import { audioProfile, releaseIdentity } from '../audio/profiles';
@@ -15,10 +31,12 @@ import { hrtfOptionHint } from '../audio/context';
 import { previewBackendForProject, type PlaybackMode } from '../audio/preview';
 import { base64ToBytes, bytesToBase64, openNbsx, saveNbsx } from '../core/container';
 import { exportMidi, importMidi, originalMidi } from '../core/midi';
-import { exportNbs, importNbs } from '../core/nbs';
+import { exportNbs, importNbs, inspectNbsHeader, type NbsImportOptions } from '../core/nbs';
+import { NbsGridDialog } from './NbsGridDialog';
 import { nbsExportTiming, type NbsTempoPreset } from '../core/nbs-export-timing';
 import { importFlp, prepareFlpImport, withFlpSampleChecks, type FlpChannelChoice, type FlpImportPlan } from '../core/flp-import';
-import { clamp, createDemo, createProject, flattenNotes, renderNoteEvents, validateProject, newNote, newTrack, projectDiagnostics, projectEnd, uid } from '../core/project';
+import { noteMutePlan } from '../core/note-mute';
+import { clamp, createDemo, createProject, flattenNotes, hasMutedNotes, renderNoteEvents, validateProject, newNote, newTrack, projectDiagnostics, projectEnd, uid } from '../core/project';
 import { createTempoMap, tickToSeconds } from '../core/time';
 import { createMeterMap, patternOrigin, patternPlayhead, patternTickAt } from '../core/meter';
 import { playbackEndTick, waveformPeaks, type WaveformPeaks } from '../core/reference';
@@ -38,16 +56,54 @@ import { moveRegion } from '../core/region-transfer';
 import { applyRegionGroupMove, deleteRegionGroup, duplicateRegionGroup, type RegionMove } from '../core/region-batch';
 import { inspectRegionSplit, splitRegionGroup } from '../core/region-split';
 import { filterTracks } from '../core/track-filter';
-import { inspectTrackMove, moveTrackInView, inspectTrackDelete, deleteTrack, allocateTrackMidiChannel } from '../core/track-management';
+import { inspectTrackMove, moveTrackInView, trackDeleteScope, allocateTrackMidiChannel } from '../core/track-management';
 import { commandForShortcut, displayShortcut, inspectShortcuts, isShortcutInput, isShortcutPreset, isTransportSpace, SHORTCUT_COMMANDS, shortcutForEvent, textEditingCommands } from '../core/shortcuts';
 import type { Asset, AudioClip, DelayEffect, Diagnostic, Note, Pattern, Preferences, Project, Region, SampleLibrary, Track } from '../core/types';
 import { Arrangement } from './Arrangement';
-import { PianoRoll, type Tool } from './PianoRoll';
+import type { ClipPlacement } from './ClipPlacementOutline';
+import { pianoPasteBounds, type PianoEditAction, type PianoEditFeedback } from './piano-edit-feedback';
+import type { Tool } from './PianoRoll';
+import { projectMultiRoll, commitMultiRoll, focusRollSource } from '../core/multi-roll';
+import { captureRollNotes, planRollPaste } from '../core/roll-clipboard';
 import { PIANO_DEFAULT_ROW_HEIGHT } from './piano-view';
 import { PianoZoomControls } from './PianoZoomControls';
+import { MultiRollTarget } from './MultiRollTarget';
+import { RollBatchControls } from './RollBatchControls';
+import { changeNoteVelocities } from '../core/note-velocity';
 import { MenuBar, type StudioMenu } from './MenuBar';
 import { TimingEditor } from './TimingEditor';
+import { TimeRangeEditor } from './TimeRangeEditor';
+import { NoteFilterEditor } from './NoteFilterEditor';
+import { NoteEvents } from './NoteEvents';
+import { VoiceExtractEditor } from './VoiceExtractEditor';
+import { RegionSourceEditor } from './RegionSourceEditor';
+import { RegionJoinEditor } from './RegionJoinEditor';
+import { RegionTransposeEditor } from './RegionTransposeEditor';
+import { commitRegionTranspose, type RegionTransposePlan } from '../core/region-transpose';
+import { PhraseAudition } from './PhraseAudition';
+import { NoteRepeatEditor } from './NoteRepeatEditor';
+import { commitNoteRepeat, type NoteRepeatPlan } from '../core/note-repeat';
+import { RegionRepeatEditor } from './RegionRepeatEditor';
+import { commitRegionRepeat, type RegionRepeatPlan } from '../core/region-repeat';
+import { mutedRegionIds, setRegionMute } from '../core/region-mute';
+import { commitRegionJoin, type RegionJoinPlan } from '../core/region-join';
+import { commitRegionSourceEdit, type RegionSourceMode, type RegionSourcePlan } from '../core/region-source-edit';
+import { commitVoiceExtraction, type ExtractedVoice, type VoicePlan } from '../core/voice-extract';
+import { checkedSelection, filterOwners, filterOwnersEditable, noteScopeSource, planCycleSelection, selectPitchRows, type NoteScopeSource, type PitchRowMode } from '../core/note-filter';
+import { NoteShapeEditor } from './NoteShapeEditor';
+import type { ShapePlan } from '../core/note-shape';
+import { commitTimeShape, type TimeShapePlan } from '../core/note-time-shape';
+import { commitOutputShape } from '../core/note-shape-output';
+import { commitSustain, type SustainPlan } from '../core/sustain-conversion';
+import { commitStrum, type StrumPlan } from '../core/chord-strum';
+import { commitScaleQuantize, type ScalePlan } from '../core/scale-quantize';
+import { commitReleases, type ReleasePlan } from '../core/note-release';
+import { commitArticulation, type ArticulationPlan } from '../core/note-articulation';
+import { DrumStepEditor } from './DrumStepEditor';
+import { commitDrumSteps, type DrumSource, type StepDraft } from '../core/drum-steps';
+import type { TimePlan } from '../core/time-range-edit';
 import { ResizableEditorPanels } from './ResizableEditorPanels';
+import { TrackSearch } from './TrackSearch';
 import { InstrumentBlock } from './InstrumentBlock';
 import { ShortcutSettings } from './ShortcutSettings';
 import { CommitNumberInput, flushActiveNumberInput } from './CommitNumberInput';
@@ -55,10 +111,14 @@ import { CommitTextInput, flushActiveTextInput } from './CommitTextInput';
 import { Modal } from './Modal';
 import type { CycleRange } from '../core/transport';
 import { MIN_PLAYBACK_LOOP_SECONDS } from '../core/transport';
+import { selectionLocators, type LocatorFit, type LocatorSelection } from '../core/selection-locators';
 import { createAudioClipClipboard, planAudioClipPaste, inspectAudioClipSelection, deleteAudioClipGroup, type AudioClipClipboard } from '../core/audio-region-clipboard';
 import { applySampleReplacement, inspectSampleReplacement, type SampleReplacementTarget } from '../core/sample-replacement';
 import { DelayEditor } from './DelayEditor';
+import { FishbonePreviewDialog } from './FishbonePreviewDialog';
 import { FlpImportDialog } from './FlpImportDialog';
+import { InstrumentLibrary } from './InstrumentLibrary';
+import type { DrumRowTarget } from './DrumRowHeaders';
 import { DrumPresetDialog } from './DrumPresetDialog';
 import { AudioAssistDialog } from './AudioAssistDialog';
 import { applyAudioWorkspace, projectUsesExternalAudio, validateAudioWorkspace, type AudioAssistFileSelection, type AudioAssistResult, type AudioWorkspace } from '../core/audio-assist';
@@ -71,13 +131,11 @@ import { Mixer } from './Mixer';
 import { TrackInstrumentFilter } from './TrackInstrumentFilter';
 import { isCurrentExport, syncExportOwner, type ExportContext, type ExportOptions, type ExportOwner, type ExportTicket, type PreparedExport } from './export-context';
 
-const internalAppearance = {
-  Theme: lazy(() => import('./LiquidGlassTheme').then(module => ({ default: module.LiquidGlassTheme }))),
-  NativeTheme: lazy(() => import('./NativeGlassTheme').then(module => ({ default: module.NativeGlassTheme }))),
-  Settings: lazy(() => import('./LiquidGlassAppearance').then(module => ({ default: module.LiquidGlassAppearance }))),
-};
+import { LiquidGlassAppearance } from './LiquidGlassAppearance';
+import { LiquidGlassTheme } from './LiquidGlassTheme';
 
 const defaults: Preferences = { appearance: 'classic', preset: 'fl', snap: 16, noteLength: 16, shortcuts: {}, showMixer: false, metronome: false, showLibrary: true, showInspector: true };
+const projectEditModals = new Set(['timing', 'flp-import', 'drum-presets', 'audio-assist', 'region-chords', 'audio-import-options', 'sample-replace']);
 const readPreferences = (): Preferences => { try { const saved = JSON.parse(localStorage.getItem('nbsx-preferences') ?? '{}'); return { ...defaults, ...saved, metronome: saved?.metronome === true, preset: isShortcutPreset(saved?.preset) ? saved.preset : 'fl', shortcuts: saved?.shortcuts && typeof saved.shortcuts === 'object' && !Array.isArray(saved.shortcuts) ? Object.fromEntries(Object.entries(saved.shortcuts).filter(([, value]) => typeof value === 'string')) : {}, appearance: availableAppearance(saved?.appearance) }; } catch { return defaults; } };
 const shortcutPlatform = window.desktop?.platform ?? navigator.platform;
 interface NoteCommandContext {
@@ -85,38 +143,53 @@ interface NoteCommandContext {
   selected: Note[]; selectedNotes: ReadonlySet<string>; meterMap: ReturnType<typeof createMeterMap>; sourceOrigin: number; editorDocumentKey: number;
   current?: () => boolean;
 }
-function IconButton({ label, children, active, onClick, className = '', disabled }: { label: string; children: React.ReactNode; active?: boolean; onClick: () => void; className?: string; disabled?: boolean }) {
-  return <button className={`icon-button ${active ? 'active' : ''} ${className}`} title={label} data-glass-tooltip={label} aria-label={label} aria-pressed={active} onClick={onClick} disabled={disabled}>{children}</button>;
+function IconButton({ label, children, active, onClick, className = '', disabled, transportOnly }: { label: string; children: React.ReactNode; active?: boolean; onClick: () => void; className?: string; disabled?: boolean; transportOnly?: boolean }) {
+  return <button className={`icon-button ${active ? 'active' : ''} ${className}`} title={label} data-glass-tooltip={label} data-agent-transport-only={transportOnly ? '' : undefined} aria-label={label} aria-pressed={active} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="field"><span>{label}</span>{children}</label>; }
+// Let Chromium dismiss the open picker before dialog Escape/Tab handlers run.
+function handlePickerKeyCapture(event: React.KeyboardEvent) {
+  if ((event.key === 'Escape' || event.key === 'Tab') && event.target instanceof Element
+    && event.target.closest('select')?.matches(':open')) event.stopPropagation();
+}
+
 function download(name: string, bytes: Uint8Array) {
   const url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)])); const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function App() {
+export function App({ startAtProjectHub = false }: { startAtProjectHub?: boolean } = {}) {
+  const [showHub, setShowHub] = useState(startAtProjectHub);
+  useEffect(() => { if (!showHub) void window.desktop?.enterWorkspace?.(); }, [showHub]);
+  const [hasWorkspace, setHasWorkspace] = useState(!startAtProjectHub);
+  const [hubError, setHubError] = useState('');
+  const hubVisible = useRef(showHub); hubVisible.current = showHub;
+  function openFailure(cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    setMessage(detail);
+    if (hubVisible.current) setHubError(detail);
+  }
+  function rememberProject(path?: string) {
+    if (path) void window.desktop?.recentProjects?.remember(path).catch(() => setMessage('工程已就绪，最近工程记录未能保存。'));
+  }
+  function showProjectHub() {
+    if (!finishNumberDraft()) return;
+    finishHeld.current(); stop(); setHubError(''); setShowHub(true);
+  }
   const studioRoot = useRef<HTMLDivElement>(null);
-  const [project, setProject] = useState<Project>(createDemo);
-  const projectRef = useRef(project); projectRef.current = project;
+  const [session] = useState(() => new ProjectSession(startAtProjectHub ? createProject() : createDemo()));
+  const project = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const projectRef = useMemo(() => ({ get current() { return session.project; } }), [session]);
   // Recording can add notes while an unchanged inspector field has a draft.
   // Other edits and history navigation invalidate its captured callbacks.
   const numberEditOwner = useRef({ project, generation: 0 });
   const noteRangePreview = useRef<{ token: object; owner: object; base: Project; project: Project } | undefined>(undefined);
   const savedSnapshot = useRef<Project | undefined>(project);
-  const history = useRef<{ label: string; project: Project; selection: EditorSelection }[]>([]), future = useRef<{ label: string; project: Project; selection: EditorSelection }[]>([]);
-  const [revision, setRevision] = useState(0), [dirty, setDirty] = useState(false), [filePath, setFilePath] = useState<string>();
+  const { history, future, revision } = session;
+  const [dirty, setDirty] = useState(false), [filePath, setFilePath] = useState<string>();
   const numberDrafts = useRef(new Set<string>()), [hasNumberDraft, setHasNumberDraft] = useState(false);
   const [hasHeldRecording, setHasHeldRecording] = useState(false);
   const unsaved = dirty || hasNumberDraft || hasHeldRecording;
   const [preferences, setPreferences] = useState<Preferences>(readPreferences);
-  const [nativeGlassAvailable, setNativeGlassAvailable] = useState(false);
-  const appearance = displayedAppearance(preferences.appearance, nativeGlassAvailable);
-  const nativeGlassUnavailable = useCallback(() => setNativeGlassAvailable(false), []);
-  useEffect(() => {
-    if (window.desktop?.platform !== 'darwin' || !window.desktop.nativeGlassSupported) return;
-    let active = true;
-    void window.desktop.nativeGlassSupported().then(supported => { if (active) setNativeGlassAvailable(supported); }).catch(() => {});
-    return () => { active = false; };
-  }, []);
   const [selectedRegion, setSelectedRegion] = useState(project.regions[0]?.id ?? ''), [selectedNotes, setSelectedNotes] = useState(new Set<string>());
   const [selectedRegions, setSelectedRegions] = useState(() => new Set(project.regions[0] ? [project.regions[0].id] : []));
   const selectedRegionsRef = useRef(selectedRegions); selectedRegionsRef.current = selectedRegions;
@@ -130,6 +203,17 @@ export function App() {
   const [zoom, setZoom] = useState(72), [arrangementZoom, setArrangementZoom] = useState(34);
   const [pianoRowHeight, setPianoRowHeight] = useState(PIANO_DEFAULT_ROW_HEIGHT);
   const [editorDocumentKey, setEditorDocumentKey] = useState(0);
+  const clipPlacement = useRef<ClipPlacement | null>(null);
+  const pianoFeedback = useRef<PianoEditFeedback | undefined>(undefined);
+  const editFeedback = pianoFeedback.current;
+  useEffect(() => {
+    if (pianoFeedback.current === editFeedback) pianoFeedback.current = undefined;
+  }, [editFeedback]);
+  function reportPianoEdit(patternId: string, regionId: string, action: PianoEditAction) {
+    const committed = projectRef.current;
+    const source = committed.patterns.find(item => item.id === patternId);
+    if (source) pianoFeedback.current = { notes: source.notes, viewKey: `${editorDocumentKey}:${committed.id}:${regionId}`, action };
+  }
   const [pianoViewRequest, setPianoViewRequest] = useState<{ id: number; mode: 'all' | 'selection' }>();
   const [playhead, setPlayhead] = useState(0), positionRef = useRef(0), [playing, setPlaying] = useState(false), [loop, setLoop] = useState(false);
   const cycleRange = useMemo<CycleRange | undefined>(() => project.cycle ? { start: project.cycle.start, end: project.cycle.end } : undefined, [project.cycle]);
@@ -139,9 +223,27 @@ export function App() {
   const playbackModeRef = useRef(playbackMode); playbackModeRef.current = playbackMode;
   const [recording, setRecording] = useState(false), recordingRef = useRef(recording); recordingRef.current = recording;
   const [keyboardEnabled, setKeyboardEnabled] = useState(false);
-  const [search, setSearch] = useState(''), [message, setMessage] = useState('准备就绪 · 导入 MIDI 开始创作');
-  const [modal, setModal] = useState<'settings' | 'export' | 'help' | 'recovery' | 'timing' | 'flp-import' | 'drum-presets' | 'audio-assist' | 'region-chords' | 'audio-import-options' | 'unsaved' | 'sample-replace' | null>(null);
-  const modalRef = useRef(modal); modalRef.current = modal;
+  const [message, setMessage] = useState('');
+  const [modal, updateModal] = useState<'settings' | 'export' | 'help' | 'recovery' | 'timing' | 'range-edit' | 'drum-steps' | 'audition-phrase' | 'note-shape' | 'note-filter' | 'note-events' | 'extract-voice' | 'unlink-source' | 'expand-loop' | 'join-regions' | 'repeat-regions' | 'repeat-notes' | 'transpose-regions' | 'nbs-grid' | 'flp-import' | 'drum-presets' | 'audio-assist' | 'region-chords' | 'audio-import-options' | 'unsaved' | 'sample-replace' | 'commands' | 'search-track' | 'community' | 'fishbone-preview' | null>(null);
+  const modalRef = useRef(modal);
+  const [commandExample,setCommandExample]=useState('');
+  const [shapeStart,setShapeStart]=useState<ShapeStart>();
+  const [filterStart,setFilterStart]=useState<NoteRule['kind']>();
+  const [trackJump,setTrackJump]=useState<{id:string}>();
+  const setModal = useCallback((value: typeof modal | ((current: typeof modal) => typeof modal)) => {
+    const next = typeof value === 'function' ? value(modalRef.current) : value;
+    modalRef.current = next;
+    updateModal(next);
+  }, []);
+  const nbsFileInput=useRef<HTMLInputElement>(null), nbsTicket=useRef(0);
+  const [nbsImport,setNbsImport]=useState<{
+    file:{name:string;path?:string;bytes:Uint8Array}; header:ReturnType<typeof inspectNbsHeader>;
+    project:Project; revision:number; token:number;
+  }>();
+  const [drumEditor, setDrumEditor] = useState<{trackId:string; target?:DrumRowTarget}>();
+  const drumPresetTrackId = drumEditor?.trackId;
+  const drumPreview = useRef(0);
+  const audioAssistRevision = useRef(0);
   const replacementPrompt = useRef<{ snapshot: Project; previousModal: typeof modal; resolve: (result: boolean) => void } | undefined>(undefined);
   const [replacementSaving, setReplacementSaving] = useState(false);
   const [replacementError, setReplacementError] = useState('');
@@ -151,17 +253,19 @@ export function App() {
   const [sampleReplacing, setSampleReplacing] = useState(false);
   const flpOpenTicket = useRef(0);
   const flpCommitTicket = useRef<number | undefined>(undefined);
-  const [flpImport, setFlpImport] = useState<{ plan: FlpImportPlan; ticket: number; owner: { project: Project; generation: number } }>();
-  const [settingsTab, setSettingsTab] = useState<'audio' | 'keys' | 'project' | 'appearance'>('audio');
+  const [flpImport, setFlpImport] = useState<{ plan: FlpImportPlan; path?: string; ticket: number; owner: { project: Project; generation: number; revision: number } }>();
+  const [settingsTab, setSettingsTab] = useState<'audio' | 'keys' | 'project' | 'appearance' | 'agent'>('audio');
   const [library, setLibrary] = useState<SampleLibrary>(), [roots, setRoots] = useState<{ root: string; versions: string[]; indexes: string[] }[]>([]);
-  const [previewSampleCount, setPreviewSampleCount] = useState(0), previewSamplesReady = useRef<Promise<number> | undefined>(undefined);
+  const [, setPreviewSampleCount] = useState(0), previewSamplesReady = useRef<Promise<number> | undefined>(undefined);
   const [resourceRoot, setResourceRoot] = useState(''), [resourceIndex, setResourceIndex] = useState(''), [resourceVersion, setResourceVersion] = useState('');
   const [loadingResources, setLoadingResources] = useState(false), [portable, setPortable] = useState(true), [busy, setBusy] = useState(false);
   const [importDiagnostics, setImportDiagnostics] = useState<Diagnostic[]>([]);
   const [exportFormat, setExportFormat] = useState<'nbs' | 'mid' | 'wav'>('nbs'), [nbsVersion, setNbsVersion] = useState<4 | 5 | 6>(5), [nbsTempoPreset, setNbsTempoPreset] = useState<NbsTempoPreset>('bpm-7.5'), [nativeAudio, setNativeAudio] = useState(false);
+  const [nbsEchoLayers, setNbsEchoLayers] = useState(false);
   const [prepared, setPrepared] = useState<PreparedExport>();
   const [exportError, setExportError] = useState<{ ticket: ExportTicket; message: string }>();
-  const exportContext: ExportContext = { documentKey: editorDocumentKey, project, format: exportFormat, nbsVersion, nbsTempoPreset, nativeAudio, library, open: modal === 'export' };
+  const nativeIssue = window.desktop ? nativeRenderIssue(project, library) : '原生混音仅在桌面版可用。';
+  const exportContext: ExportContext = { documentKey: editorDocumentKey, project, format: exportFormat, nbsVersion, nbsTempoPreset, nbsEchoLayers, nativeAudio: nativeAudio && !nativeIssue, library, open: modal === 'export' };
   const exportOwner = useRef<ExportOwner>({ context: exportContext, generation: 0 }), exportRunning = useRef(false), exportSaving = useRef(false);
   syncExportOwner(exportOwner.current, exportContext);
   const currentPrepared = prepared && isCurrentExport(exportOwner.current, prepared) ? prepared : undefined;
@@ -179,7 +283,7 @@ export function App() {
   const clipboardTarget = { documentKey: editorDocumentKey, focus, trackId: selectedTrack, regionId: selectedRegion, regions: selectedRegions, notes: selectedNotes, filter: instrumentFilter, audioClips: selectedAudioClips, primaryAudioClip };
   const liveClipboardTarget = useRef<typeof clipboardTarget | undefined>(clipboardTarget); liveClipboardTarget.current = clipboardTarget;
   const [audioPeaks,setAudioPeaks]=useState<Record<string,WaveformPeaks>>({});
-  const [audioTaskMode,setAudioTaskMode]=useState<'split'|'chords'>('chords');
+  const [audioTaskMode, setAudioTaskMode] = useState<'split' | 'chords'>('chords');
   const [audioTarget, setAudioTarget] = useState<{ clip: AudioClip; projectId: string; mode: 'split' | 'chords'; preset?: StemSplitterPreset }>();
   const stemSelections = useRef(new Map<string, StemSplitterSettings>());
   const exportingAudioRegions = useRef(false);
@@ -191,52 +295,138 @@ export function App() {
   const [chordEditTarget, setChordEditTarget] = useState<
     { id: string; kind: 'midi' | 'audio'; owner: Project } | { kind: 'track'; owner: Project; groupStart: number; chordStart: number }>();
   const audioTask = useRef<string | undefined>(undefined);
-  const [audioImport,setAudioImport]=useState<{id:string;name:string;message:string;kind?:'chords'}>();
-  const audioImportGeneration=useRef(0);
+  const [audioImport, setAudioImport] = useState<{ id: string; name: string; message: string; kind: 'import' | 'chords' | 'tempo' }>();
+  const audioImportGeneration = useRef(0);
   const audioPickerOpen = useRef(false);
-  const [audioDropOptions,setAudioDropOptions]=useState<{files:File[];tick:number;trackId?:string}>();
+  const [audioDropOptions,setAudioDropOptions]=useState<{files:File[];tick:number;trackId?:string;revision:number}>();
   const [referencePreview, setReferencePreview] = useState<{ data: string; peaks: WaveformPeaks }>();
   const finishHeld = useRef<(keys?: string[]) => void>(() => {});
   const renderCache = useRef<{ key: string; wav: Uint8Array; audioHint?: string; loopStart?: number; loopEnd?: number } | undefined>(undefined);
   const auditionCache = useRef(new Map<string, Uint8Array>()), stopEpoch = useRef(0);
   const [meters, setMeters] = useState<Record<string, number>>({});
+  const [stereoMeters, setStereoMeters] = useState<[number,number]>([0,0]);
   const [masterMeter, setMasterMeter] = useState(0);
   const [mixerMeterScope, setMixerMeterScope] = useState<'tracks' | 'master'>('tracks');
   const commands = useRef<Record<string, () => void>>({});
-  const { region, track, pattern, notes: selected } = resolveEditorSelection(project, { trackId: selectedTrack, regionId: selectedRegion, noteIds: [...selectedNotes], focus });
+  const arrangementVisibility = useMemo(()=>arrangementTrackVisibility(project,instrumentFilter),
+    [project.tracks,project.arrangementTrackGroups,instrumentFilter]);
+  const overview = useMemo(() => projectMultiRoll(project, selectedRegions, selectedRegion, arrangementVisibility.visible),
+    [project, selectedRegions, selectedRegion, arrangementVisibility]);
+  const [rollFocus,setRollFocus] = useState<{
+    regions:ReadonlySet<string>; primary:string; previous:string; document:number; filter:string;
+  }>();
+  // A new arrangement selection (even of the same IDs) invalidates the
+  // temporary lens. Never revive it after changing documents or filters.
+  const requested = rollFocus && rollFocus.regions === selectedRegions && rollFocus.primary === selectedRegion &&
+    rollFocus.document === editorDocumentKey && rollFocus.filter === instrumentFilter;
+  const focusedRoll = useMemo(() => requested && overview && !overview.problem ? focusRollSource(overview) : undefined,
+    [requested,overview]);
+  const isolated = useMemo(() => {
+    if (!focusedRoll) return false;
+    // Crossing a history boundary can restore selections from several
+    // sources. Return to the full roll rather than hiding an editable note.
+    // A draft being drawn has no occurrence yet and is not a hidden source.
+    for (const id of selectedNotes) if (overview?.byId.has(id) && !focusedRoll.byId.has(id)) return false;
+    return true;
+  },[overview,focusedRoll,selectedNotes]);
+  const multi = isolated ? focusedRoll : overview;
+  useLayoutEffect(() => { if (rollFocus && !isolated) setRollFocus(undefined); },[isolated,rollFocus]);
+  // Multi-roll IDs refer to occurrences, not primary-pattern notes. Never
+  // search the source inspector for them or rebuild a large ID set on every
+  // playhead, menu or fit-to-selection render.
+  const { region, track, pattern, notes: selected } = useMemo(() => resolveEditorSelection(project,
+    { trackId: selectedTrack, regionId: selectedRegion, noteIds: multi ? [] : [...selectedNotes], focus }),
+    [project, selectedTrack, selectedRegion, selectedNotes, focus, multi]);
   const firstNote = selected[0];
-  const canEditSelection = focus === 'piano' && canEditSelectedNotes(track, pattern, selectedNotes);
+  const rollPattern = multi?.pattern ?? pattern;
+  const rollTrack = multi ? {...multi.primary.track, locked: !!multi.problem || multi.sources.every(s => s.locked)} : track;
+  const rollOrigin = multi ? 0 : pattern && region ? patternOrigin(region, pattern) : 0;
+  const filterHistory = useRef<{ revision:number; regions:ReadonlySet<string>; primary:string; filter:string;
+    before:ReadonlySet<string>; after:ReadonlySet<string> } | undefined>(undefined);
+  const filteredNotes=useRef<{ids:ReadonlySet<string>; owners:ReadonlyMap<string,Region>} | undefined>(undefined);
+  useLayoutEffect(()=>{
+    const guard=filteredNotes.current;
+    if (!guard) return;
+    if (guard.ids!==selectedNotes) {
+      filteredNotes.current=undefined;
+      filterHistory.current=undefined;
+    } else if (!filterOwnersEditable(project,arrangementVisibility.editable,guard.owners)) {
+      filteredNotes.current=undefined;
+      filterHistory.current=undefined;
+      setSelectedNotes(new Set());
+      setMessage('筛选来源已变更、锁定或隐藏，已取消音符选区');
+    }
+  },[selectedNotes,project.regions,arrangementVisibility]);
+  const savedFilter = filterHistory.current;
+  const restoreFilter = savedFilter && savedFilter.revision === revision && savedFilter.after === selectedNotes &&
+    savedFilter.regions === selectedRegions && savedFilter.primary === selectedRegion && savedFilter.filter === instrumentFilter
+    ? savedFilter.before : undefined;
+  const editAliases = useRef(new Map<string,string>());
+  function selectRollNotes(ids: Set<string>) {
+    if (!multi) { setSelectedNotes(ids); return; }
+    const next = new Set<string>();
+    for (const id of ids) {
+      const mapped = editAliases.current.get(id) ?? id;
+      if (!multi.byId.get(mapped)?.source.locked) next.add(mapped);
+    }
+    setSelectedNotes(next);
+  }
+  const canEditSelection = focus === 'piano' && canEditSelectedNotes(rollTrack, rollPattern, selectedNotes);
+  // Leaving a clip's visible lane clears only the arrangement's stale selection.
+  // Do not replace a hidden clip with an arbitrary visible neighbor, or clear
+  // an intentionally selected set of piano-roll notes while that panel is active.
+  useLayoutEffect(()=>{
+    if(focus!=='arrangement')return;
+    const visible=arrangementVisibility.visible;
+    const validRegions=project.regions.filter(r=>visible.has(r.trackId)&&selectedRegionsRef.current.has(r.id));
+    if(validRegions.length!==selectedRegionsRef.current.size || selectedRegion&&!validRegions.some(r=>r.id===selectedRegion)){
+      const ids=new Set(validRegions.map(r=>r.id));
+      const primary=validRegions.find(r=>r.id===selectedRegion)??validRegions[0];
+      selectedRegionsRef.current=ids;setSelectedRegions(ids);
+      setSelectedRegion(primary?.id??'');
+      if(primary&&primary.trackId!==selectedTrack)setSelectedTrack(primary.trackId);
+      setSelectedNotes(new Set());
+    }
+    const validAudio=(project.audioClips??[]).filter(c=>visible.has(c.trackId)&&selectedAudioClipsRef.current.has(c.id));
+    if(validAudio.length!==selectedAudioClipsRef.current.size || primaryAudioClip&&!validAudio.some(c=>c.id===primaryAudioClip)){
+      const ids=new Set(validAudio.map(c=>c.id));
+      const primary=validAudio.find(c=>c.id===primaryAudioClip)??validAudio[0];
+      selectedAudioClipsRef.current=ids;setSelectedAudioClips(ids);setPrimaryAudioClip(primary?.id??'');
+      if(primary&&primary.trackId!==selectedTrack)setSelectedTrack(primary.trackId);
+    }
+  },[focus,arrangementVisibility,project.regions,project.audioClips,selectedTrack,selectedRegion,selectedRegions,primaryAudioClip,selectedAudioClips]);
   const regionGroupIssue = useMemo(() => regionGroupProblem(project, selectedRegions, instrumentFilter), [project, selectedRegions, instrumentFilter]);
   const trackManagement = useMemo(() => trackControlState(project, selectedTrack, instrumentFilter), [project.tracks, project.regions, project.audioClips, selectedTrack, instrumentFilter]);
   const selectedRegionGeometry = useMemo(() => project.regions.filter(item => selectedRegions.has(item.id)), [project.regions, selectedRegions]);
   const regionSplitIssue = useMemo(() => regionSplitProblem(project, selectedRegions, instrumentFilter, playhead, regionGroupIssue, selectedRegionGeometry), [project, selectedRegions, instrumentFilter, playhead, regionGroupIssue, selectedRegionGeometry]);
   const regionCopyIssue = useMemo(() => regionGroupProblem(project, selectedRegions, instrumentFilter, true), [project, selectedRegions, instrumentFilter]);
   const audioSelectionIssue = useMemo(() => {
-    const visible = new Set(filterTracks(project.tracks, instrumentFilter).map(t => t.id));
+    const visible = arrangementVisibility.visible;
     const inspected = inspectAudioClipSelection(project, selectedAudioClips, visible);
     return inspected.ok ? '' : inspected.reason;
-  }, [project, selectedAudioClips, instrumentFilter]);
+  }, [project, selectedAudioClips, arrangementVisibility]);
   const audioCopyIssue = useMemo(() => {
-    const inspected = inspectAudioClipSelection(project, selectedAudioClips, new Set(filterTracks(project.tracks, instrumentFilter).map(t => t.id)), true);
+    const inspected = inspectAudioClipSelection(project, selectedAudioClips, arrangementVisibility.visible, true);
     return inspected.ok ? '' : inspected.reason;
-  }, [project, selectedAudioClips, instrumentFilter]);
+  }, [project, selectedAudioClips, arrangementVisibility]);
   const audioSplitIssue = useMemo(() => {
     if (!selectedAudioClips.size) return '';
-    const plan = planAudioSplit(project, selectedAudioClips, playhead, new Set(filterTracks(project.tracks, instrumentFilter).map(track => track.id)));
+    const plan = planAudioSplit(project, selectedAudioClips, playhead, arrangementVisibility.visible);
     return plan.ok ? '' : plan.reason;
-  }, [project, selectedAudioClips, playhead, instrumentFilter]);
+  }, [project, selectedAudioClips, playhead, arrangementVisibility]);
   const regionPasteTargetIssue = track?.locked ? '目标轨道已锁定，请先解锁或选择其他轨道。' : instrumentFilter && track && track.instrumentId !== instrumentFilter ? '目标轨道被筛选隐藏，请先显示或选择可见轨道。' : '';
   const canPasteRegionSelection = (lastClipboardKind.current === 'regions' && !!regionClipboard.current?.regions.length && !regionPasteTargetIssue && track?.kind !== 'audio') || (lastClipboardKind.current === 'audio' && !!audioClipboard.current?.clips.length && audioClipboard.current.sourceProjectId === project.id && audioClipboard.current.documentKey === editorDocumentKey && track?.kind === 'audio' && !track.audioGroup && !track.locked);
   const hiddenRegionCount = useMemo(() => {
-    const visible = new Set(filterTracks(project.tracks, instrumentFilter).map(item => item.id));
+    const visible = arrangementVisibility.visible;
     return project.regions.filter(item => selectedRegions.has(item.id) && !visible.has(item.trackId)).length;
-  }, [project.regions, project.tracks, selectedRegions, instrumentFilter]);
+  }, [project.regions, selectedRegions, arrangementVisibility]);
   const visibleRegionIds = useMemo(() => {
-    const visible = new Set(filterTracks(project.tracks, instrumentFilter).map(item => item.id));
+    const visible = arrangementVisibility.editable;
     return new Set(project.regions.filter(item => visible.has(item.trackId)).map(item => item.id));
-  }, [project.regions, project.tracks, instrumentFilter]);
+  }, [project.regions, arrangementVisibility]);
   const numberGeneration = numberEditOwner.current.generation;
-  const numberContext = JSON.stringify([editorDocumentKey, project.id, numberGeneration, region?.id, pattern?.id, [...selectedNotes].sort()]);
+  const numberContext = useMemo(() => JSON.stringify([editorDocumentKey, project.id, numberGeneration, region?.id, pattern?.id, [...selectedNotes].sort()]),
+    [editorDocumentKey, project.id, numberGeneration, region?.id, pattern?.id, selectedNotes]);
   const liveNumberContext = useRef(numberContext); liveNumberContext.current = numberContext;
   const noteRangeContext = useMemo(() => JSON.stringify([editorDocumentKey, project.id, region?.id, pattern?.id, track?.id, [...selectedNotes].sort()]), [editorDocumentKey, project.id, region?.id, pattern?.id, track?.id, selectedNotes]);
   const delayContext = JSON.stringify([editorDocumentKey, project.id, track?.id, track?.delay]);
@@ -254,15 +444,43 @@ export function App() {
   const sourceOrigin = pattern && region ? patternOrigin(region, pattern) : 0;
   const delayPreviewOrigin = Math.max(0, firstNote ? sourceOrigin + firstNote.tick : playhead);
   const delayPreviewBeats = firstNote ? firstNote.duration / project.ppq : 1;
-  const delayPreviewDuration = { beats: delayPreviewBeats, seconds: tempoMap.seconds(delayPreviewOrigin + delayPreviewBeats * project.ppq) - tempoMap.seconds(delayPreviewOrigin) };
+  const delayPreviewDuration = {
+    beats: delayPreviewBeats, seconds: tempoMap.seconds(delayPreviewOrigin + delayPreviewBeats * project.ppq) - tempoMap.seconds(delayPreviewOrigin),
+    pan: Math.max(-1,Math.min(1,(track?.pan ?? 0)+(firstNote?.pan ?? 0))), selected: !!firstNote,
+  };
   const setPrefs = (patch: Partial<Preferences>) => setPreferences(value => ({ ...value, ...patch, appearance: availableAppearance(patch.appearance ?? value.appearance) }));
-  const selectionSnapshot = (value = projectRef.current) => normalizeEditorSelection(value, { trackId: selectedTrack, regionId: selectedRegion, regionIds: [...selectedRegionsRef.current], noteIds: [...selectedNotes], focus, ...(selectedAudioClipsRef.current.size ? { audioClipIds: [...selectedAudioClipsRef.current], audioClipId: primaryAudioClip } : {}) });
-  function restoreSelection(value: Project, saved: EditorSelection) {
+  const selectionSnapshot = (value = projectRef.current) => normalizeEditorSelection(value, { trackId: selectedTrack, regionId: selectedRegion, regionIds: [...selectedRegionsRef.current], noteIds: multi ? [] : [...selectedNotes], ...(multi ? { multiNoteIds:[...selectedNotes] } : {}), focus, ...(selectedAudioClipsRef.current.size ? { audioClipIds: [...selectedAudioClipsRef.current], audioClipId: primaryAudioClip } : {}) });
+  function restoreSelection(value: Project, saved: EditorSelection, history = false) {
     const selection = normalizeEditorSelection(value, saved);
     const ids = new Set(selection.regionIds ?? (selection.regionId ? [selection.regionId] : []));
+    if (history && isolated && rollFocus && selection.focus === 'piano' && selection.regionId === rollFocus.primary &&
+        ids.size === rollFocus.regions.size && [...ids].every(id => rollFocus.regions.has(id))) {
+      setRollFocus({ ...rollFocus, regions:ids });
+    }
     selectedRegionsRef.current = ids; setSelectedRegions(ids);
     const audioIds = new Set(selection.audioClipIds ?? []); selectedAudioClipsRef.current = audioIds; setSelectedAudioClips(audioIds); setPrimaryAudioClip(selection.audioClipId ?? '');
-    setSelectedTrack(selection.trackId ?? ''); setSelectedRegion(selection.regionId ?? ''); setSelectedNotes(new Set(selection.noteIds)); setFocus(selection.focus);
+    setSelectedTrack(selection.trackId ?? ''); setSelectedRegion(selection.regionId ?? ''); setSelectedNotes(new Set(selection.multiNoteIds ?? selection.noteIds)); setFocus(selection.focus);
+  }
+  function toggleRollFocus(noteId?: string) {
+    if (!overview || overview.problem || recordingRef.current || !finishNumberDraft() ||
+        projectRef.current !== project || selectedRegionsRef.current !== selectedRegions) return;
+    const source = isolated
+      ? overview.sources.find(s => s.region.id === rollFocus?.previous)
+      : noteId ? overview.byId.get(noteId)?.source : overview.primary;
+    if (!source) return;
+    // Keep arrangement membership and the audio selection intact. A new
+    // identity invalidates pending edits addressed to the previous view.
+    const ids = new Set(selectedRegions);
+    selectedRegionsRef.current = ids;
+    setSelectedRegions(ids); setSelectedRegion(source.region.id); setSelectedTrack(source.track.id);
+    setRollFocus(isolated ? undefined : {
+      regions:ids,primary:source.region.id,previous:selectedRegion,document:editorDocumentKey,filter:instrumentFilter,
+    });
+    setSelectedNotes(new Set(!isolated && noteId && !source.locked && !source.linked ? [noteId] : []));
+    setFocus('piano');
+    studioRoot.current?.querySelector<HTMLCanvasElement>('.piano-viewport canvas')?.focus({preventScroll:true});
+    setMessage(isolated ? '已返回多片段，恢复原写入目标' :
+      source.locked || source.linked ? '此片段已锁定或有关联副本，聚焦时仅预览' : '仅编辑当前片段 · Esc 返回多片段');
   }
   function selectRegion(value: Region) {
     const current = projectRef.current.regions.find(item => item.id === value.id); if (!current) return;
@@ -277,6 +495,15 @@ export function App() {
     const next = new Set(selection.regionIds); selectedRegionsRef.current = next; setSelectedRegions(next);
     setSelectedTrack(selection.trackId ?? ''); setSelectedRegion(selection.regionId ?? ''); setSelectedNotes(new Set()); setFocus('arrangement');
   }
+  function selectFoundTrack(source:Project, filter:string, id:string) {
+    if (source!==projectRef.current || filter!==instrumentFilterRef.current || recordingRef.current ||
+      !arrangementTrackVisibility(source,filter).visible.has(id))
+      throw new Error('轨道或编辑范围已变化，请重新查找。');
+    // Selecting a search result is navigation, not an implicit selection of
+    // the first clip, a previous chord, or notes in an old editor.
+    selectAudioClips(new Set()); setChordSelection(undefined);
+    setSelectedTrack(id); setTrackJump({id}); setModal(null);
+  }
   function selectTrack(value: Track) {
     clearAudioSelection();
     setSelectedTrack(value.id);
@@ -285,8 +512,8 @@ export function App() {
     setSelectedRegion(target?.id ?? ''); setSelectedNotes(new Set());
   }
   function selectAllInEditor() {
-    if (focus === 'piano') { setSelectedNotes(new Set(pattern?.notes.map(note => note.id))); return; }
-    const current = projectRef.current, visible = new Set(filterTracks(current.tracks, instrumentFilterRef.current).map(item => item.id));
+    if (focus === 'piano') { if (multi) selectRollNotes(new Set(multi.pattern.notes.map(note => note.id))); else setSelectedNotes(new Set(pattern?.notes.map(note => note.id))); return; }
+    const current = projectRef.current, visible = arrangementTrackVisibility(current,instrumentFilterRef.current).editable;
     if (track?.kind === 'audio') { selectAudioClips(new Set(current.audioClips?.filter(clip => visible.has(clip.trackId)).map(clip => clip.id)), primaryAudioClip); return; }
     const ids = new Set(current.regions.filter(item => visible.has(item.trackId)).map(item => item.id));
     selectRegionGroup(ids, ids.has(selectedRegion) ? selectedRegion : undefined);
@@ -301,27 +528,36 @@ export function App() {
   }
   function commit(label: string, change: (p: Project) => void, preserveNumberDraft = false) {
     const previous = projectRef.current;
-    const changed = produce(previous, draft => { change(draft); });
-    if (changed === previous) return;
-    const next = produce(changed, draft => { draft.modifiedAt = new Date().toISOString(); });
+    const next = session.transact({label,origin:'user'},change,selectionSnapshot(previous));
+    if (next === previous) return;
     const owner = numberEditOwner.current;
     numberEditOwner.current = { project: next, generation: owner.generation + (preserveNumberDraft && owner.project === previous ? 0 : 1) };
-    history.current.push({ label, project: previous, selection: selectionSnapshot(previous) }); if (history.current.length > 80) history.current.shift(); future.current = [];
-    projectRef.current = next; setProject(next); setDirty(true); setRevision(v => v + 1);
+    setDirty(true);
   }
-  const changeTrack = (id: string, patch: Partial<Track>) => commit('调整轨道', p => { const t = p.tracks.find(t => t.id === id); if (t) Object.assign(t, patch); });
+  function runEditCommand(cmd:string,args:unknown,label=registry.get(cmd).title){
+    try {
+      const result=session.batch([{cmd,args}],{origin:'user',label},selectionSnapshot(projectRef.current));
+      if(result.diffSummary.changed){
+        numberEditOwner.current={project:session.project,generation:numberEditOwner.current.generation+1};
+        setDirty(true);
+      }
+      return result;
+    }catch(error){setMessage(error instanceof Error?error.message:String(error));}
+  }
+  const changeTrack = (id: string, patch: Partial<Track>) => {
+    if(patch.audioGroup)commit('折叠分轨组',p=>{const t=p.tracks.find(t=>t.id===id);if(t?.audioGroup)t.audioGroup.collapsed=patch.audioGroup!.collapsed;});
+    else runEditCommand('track.update',{trackId:id,patch});
+  };
   function changeMixerTrack(id: string, patch: Partial<Track>) {
     if (numberEditOwner.current.generation !== numberGeneration || numberEditOwner.current.project !== projectRef.current) return;
     const target = projectRef.current.tracks.find(item => item.id === id);
-    if (!target || Object.keys(patch).some(key => !['volume', 'pan', 'muted', 'solo'].includes(key))) return;
-    if (patch.volume !== undefined && (target.locked || !Number.isFinite(patch.volume) || patch.volume < 0 || patch.volume > 4)) return;
-    if (patch.pan !== undefined && (target.locked || !Number.isFinite(patch.pan) || patch.pan < -1 || patch.pan > 1)) return;
-    if (patch.muted !== undefined && typeof patch.muted !== 'boolean' || patch.solo !== undefined && typeof patch.solo !== 'boolean') return;
-    commit('调整混音器轨道', p => { const current = p.tracks.find(item => item.id === id); if (current) Object.assign(current, patch); });
+    if (!target) return;
+    try { commit('调整混音器轨道', p => applyMixerTrack(p.tracks.find(t => t.id === id)!, patch, true)); }
+    catch { return; }
   }
   function changeMixerMaster(value: number) {
     if (numberEditOwner.current.generation !== numberGeneration || numberEditOwner.current.project !== projectRef.current || !Number.isFinite(value) || value < 0 || value > 2) return;
-    commit('调整总音量', p => { p.audio.masterGain = value; });
+    runEditCommand('project.setAudio',{masterGain:value},'调整总音量');
   }
   function updateRealtimeProject(value: Project) {
     const preview = noteRangePreview.current;
@@ -376,7 +612,10 @@ export function App() {
       commit('移动片段', p => { moveRegion(p, id, patch.trackId ?? source.trackId, patch.start ?? source.start); });
       if (projectRef.current !== previous) {
         const moved = projectRef.current.regions.find(item => item.id === id);
-        if (moved && moved.trackId !== source.trackId) { selectRegion(moved); setFocus('arrangement'); }
+        if (moved && moved.trackId !== source.trackId) {
+          clipPlacement.current = { project: projectRef.current, regions: [moved] };
+          selectRegion(moved); setFocus('arrangement');
+        }
       }
       return;
     }
@@ -397,7 +636,7 @@ export function App() {
     if (!regionGroupEditable()) return;
     const previous = projectRef.current, ids = selectedRegionsRef.current;
     const changedIds = new Set(changes.map(item => item.id));
-    const visible = new Set(filterTracks(previous.tracks, instrumentFilterRef.current).map(item => item.id));
+    const visible = arrangementTrackVisibility(previous,instrumentFilterRef.current).editable;
     if (changes.length !== ids.size || changedIds.size !== ids.size || [...ids].some(id => !changedIds.has(id)) || changes.some(item => !visible.has(item.trackId))) {
       setMessage('所选片段或目标轨道已更改，请重新拖动。'); return;
     }
@@ -405,6 +644,9 @@ export function App() {
     if (changes.every(item => { const region = originals.get(item.id); return region?.start === item.start && region.trackId === item.trackId; })) return;
     commit(ids.size > 1 ? '移动所选片段' : '移动片段', p => { applyRegionGroupMove(p, changes); });
     if (projectRef.current === previous) { setMessage('无法整体移动：目标无效、已锁定或超出工程范围。'); return; }
+    if (changes.some(change => change.trackId !== originals.get(change.id)?.trackId)) {
+      clipPlacement.current = { project: projectRef.current, regions: projectRef.current.regions.filter(region => ids.has(region.id)) };
+    }
     const primary = projectRef.current.regions.find(item => item.id === selectedRegion && ids.has(item.id)) ?? projectRef.current.regions.find(item => ids.has(item.id));
     if (primary) selectRegion(primary); setFocus('arrangement');
   }
@@ -412,9 +654,24 @@ export function App() {
     if (!region || selectedRegionsRef.current.size !== 1 || !selectedRegionsRef.current.has(region.id)
       || numberEditOwner.current.generation !== numberGeneration || numberEditOwner.current.project !== projectRef.current || projectRef.current !== project
       || !projectRef.current.tracks.some(item => item.id === region.trackId && !item.locked)) return;
-    commit('重命名片段', p => { const current = p.patterns.find(item => item.id === region.patternId); if (current) current.name = value; });
+    commit('重命名片段', p => { const occurrence=p.regions.find(item=>item.id===region.id); if(occurrence?.name!==undefined)occurrence.name=value; else {const current=p.patterns.find(item=>item.id===region.patternId);if(current)current.name=value;} });
   }
   function editNotes(label: string, change: (notes: Note[]) => Note[], context?: Pick<NoteCommandContext, 'pattern' | 'region' | 'track' | 'current'>): boolean {
+    if (multi) {
+      if (context || selectedRegionsRef.current !== selectedRegions || projectRef.current !== project
+          || numberEditOwner.current.project !== project || numberEditOwner.current.generation !== numberGeneration) {
+        setMessage('片段或编辑目标已变化，请重新选择。'); return false;
+      }
+      try {
+        const candidate = produce(multi.pattern.notes, draft => change(draft));
+        if (projectRef.current !== project || selectedRegionsRef.current !== selectedRegions) throw new Error('工程已更改。');
+        let aliases = new Map<string,string>();
+        commit(label, p => { aliases = commitMultiRoll(p, multi, candidate, selectedNotes); });
+        editAliases.current = aliases;
+        if (aliases.size) setSelectedNotes(previous => new Set([...previous].map(id => aliases.get(id) ?? id)));
+        return true;
+      } catch (e) { setMessage(e instanceof Error ? e.message : String(e)); return false; }
+    }
     const target = context ?? { pattern, region, track };
     if (!target.pattern || !target.region || !target.track || target.track.locked) return false;
     const snapshot = projectRef.current, owner = numberEditOwner.current;
@@ -456,7 +713,7 @@ export function App() {
   function commitRegionLength(value: number) {
     if (selectedRegionsRef.current.size !== 1 || !region || !selectedRegionsRef.current.has(region.id)) return;
     if (!region || liveNumberContext.current !== numberContext || numberEditOwner.current.generation !== numberGeneration || numberEditOwner.current.project !== projectRef.current || projectRef.current.regions.find(item => item.id === region.id)?.length !== region.length) return;
-    const length = Math.max(1, project.ppq / 4, inspectorBeatTicks(value, project.ppq)), error = regionLengthError(projectRef.current, region.id, length);
+    const length = Math.max(1, Math.round(project.ppq / 4), inspectorBeatTicks(value, project.ppq)), error = regionLengthError(projectRef.current, region.id, length);
     if (error) { setMessage(error); return false; }
     changeRegion(region.id, { length }); setMessage('已调整片段长度。');
   }
@@ -466,19 +723,27 @@ export function App() {
   }
   function changeTrackDelay(value: DelayEffect) {
     if (!track || track.locked || liveDelayContext.current !== delayContext || numberEditOwner.current.generation !== numberGeneration || numberEditOwner.current.project !== projectRef.current) return;
-    commit('调整 Delay 效果', next => { const target = next.tracks.find(item => item.id === track.id); if (target && !target.locked) target.delay = value; });
+    runEditCommand('delay.set',{trackId:track.id,patch:value},'调整 Delay 效果');
   }
   function moveNoteSelection(tick: number, pitch = 0) {
-    if (focus !== 'piano' || !canEditSelectedNotes(track, pattern, selectedNotes)) return;
+    if (focus !== 'piano' || !canEditSelectedNotes(multi ? rollTrack : track, multi ? rollPattern : pattern, selectedNotes)) return;
     editNotes(pitch ? '移调' : '移动音符', notes => moveSelectedNotes(notes, selectedNotes, tick, pitch));
   }
   function nudgeNoteSelection(direction: number, beat = false) {
     const step = beat ? project.ppq : preferences.snap ? project.ppq * 4 / preferences.snap : 1;
-    moveNoteSelection(direction * step);
+    if (Number.isInteger(step) || step < 1) { moveNoteSelection(direction * Math.max(1, step)); return; }
+    if (focus !== 'piano' || !canEditSelectedNotes(multi ? rollTrack : track, multi ? rollPattern : pattern, selectedNotes)) return;
+    editNotes('移动音符', notes => {
+      const first = notes.reduce((min, n) => selectedNotes.has(n.id) ? Math.min(min, n.tick) : min, Infinity);
+      if (!Number.isFinite(first)) return notes;
+      const index = Math.round(((multi ? rollOrigin : sourceOrigin) + first) / step);
+      const delta = Math.round((index + direction) * step) - Math.round(index * step);
+      return moveSelectedNotes(notes, selectedNotes, delta);
+    });
   }
-  function quantizeNoteSelection() {
-    if (focus !== 'piano' || !canEditSelectedNotes(track, pattern, selectedNotes)) return;
-    editNotes('量化音符', notes => changeSelectedNotes(notes, selectedNotes, n => ({ ...n, tick: Math.max(0, meterMap.snap(sourceOrigin + n.tick, project.ppq * 4 / (preferences.snap || 16)) - sourceOrigin) })));
+  function quantizeNoteSelection(strength = 100, swing = 50) {
+    if (focus !== 'piano' || !canEditSelectedNotes(multi ? rollTrack : track, multi ? rollPattern : pattern, selectedNotes)) return;
+    editNotes('量化音符', notes => changeSelectedNotes(notes, selectedNotes, n => ({ ...n, tick: Math.max(0, meterMap.quantize((multi ? rollOrigin : sourceOrigin) + n.tick, project.ppq * 4 / (preferences.snap || 16), strength, swing) - (multi ? rollOrigin : sourceOrigin)) })));
   }
   function stop() {
     if (engine.playing) recordDiagnostic({ level: 'info', event: 'audio.play.stopped' });
@@ -568,28 +833,81 @@ export function App() {
     catch (error) { recordDiagnostic({ level: 'error', event: 'audio.play.failed', fields: { ...audioDiagnosticSnapshot(projectRef.current, engine, playbackMode), error } }); setMessage(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   }
-  function toggleLoop() { const resume = engine.playing, next = cycleEnabled ? true : !loop; stop(); if (project.cycle?.enabled) { appliedCycleSignature.current = JSON.stringify({ ...project.cycle, enabled: false }); commit('切换为整曲循环', p => { if (p.cycle) p.cycle.enabled = false; }); } setLoop(next); if (resume) void togglePlay(next, true, null); }
+  function toggleLoop() {
+    if (cycleEnabled) { toggleCycle(); return; }
+    const resume = engine.playing, next = !loop;
+    stop();
+    setLoop(next);
+    if (resume) void togglePlay(next, true, null);
+  }
+  function openRangeEdit() {
+    if (recordingRef.current || !finishNumberDraft()) return;
+    stop(); setModal('range-edit');
+  }
+  function commitRangeEdit(source: Project, plan: TimePlan, label: string) {
+    if (recordingRef.current || !finishNumberDraft() || projectRef.current !== source) {
+      setModal(null); setMessage('工程已变化，请重新选择区段。'); return;
+    }
+    const visible = arrangementTrackVisibility(plan.project, instrumentFilterRef.current).editable;
+    const inserted = new Set(plan.regionIds);
+    const selected = plan.project.regions.filter(r => inserted.has(r.id) && visible.has(r.trackId));
+    try { commit(label, draft => { Object.assign(draft, plan.project); }); }
+    catch (error) { setModal(null); setMessage(error instanceof Error ? error.message : '区段未编排。'); return; }
+    setChordSelection(undefined); setModal(null);
+    selectRegionGroup(new Set(selected.map(item => item.id)), selected.find(r => r.trackId === selectedTrack)?.id ?? selected[0]?.id);
+    seek(plan.target); setMessage(label + ' · 已同步全轨与速度、拍号 · 可一步撤销');
+  }
+  function clearCycle() {
+    if (!projectRef.current.cycle || !finishNumberDraft()) return;
+    if (runEditCommand('cycle.clear', {})) setMessage('已清除循环范围，恢复正常播放。');
+  }
   function changeCycleRange(range: CycleRange) {
     if (!finishNumberDraft() || !Number.isFinite(range.start) || !Number.isFinite(range.end)) return;
     const start = clamp(Math.round(Math.min(range.start, range.end)), 0, MAX_PROJECT_TICK - 1), end = clamp(Math.round(Math.max(range.start, range.end)), start + 1, MAX_PROJECT_TICK);
     if(tempoMap.seconds(end)-tempoMap.seconds(start)<MIN_PLAYBACK_LOOP_SECONDS-1e-9){setMessage('循环范围不足 50 毫秒，请拖出更长的范围。');return;}
-    setLoop(true); commit('设置局部循环范围', p => { p.cycle = { start, end, enabled: true }; });
-    setMessage(`局部循环 ${meterMap.format(start)} → ${meterMap.format(end)} · 范围随 NBSX 保存；停止回到工程起点`);
+    const current=projectRef.current.cycle;
+    if (!(current?.enabled && current.start===start && current.end===end) &&
+        !runEditCommand('cycle.set',{start,end,enabled:true},'设置局部循环范围')) return;
+    setLoop(true);
+    setMessage(`局部循环 ${meterMap.format(start)} → ${meterMap.format(end)} · 点击编曲区的「清除循环」退出`);
   }
-  function cycleSelection() {
-    const ranges = selectedAudioClips.size ? (project.audioClips ?? []).filter(clip => selectedAudioClips.has(clip.id)).map(clip => ({ start: clip.start, end: createTempoMap(project).tick(createTempoMap(project).seconds(clip.start) + clip.durationSeconds) })) : project.regions.filter(item => selectedRegions.has(item.id)).map(item => ({ start: item.start, end: item.start + item.length }));
-    if (!ranges.length) { setMessage('请选择片段，或拖动标尺上半部分设置循环范围。'); return; }
-    changeCycleRange({ start: Math.min(...ranges.map(range => range.start)), end: Math.max(...ranges.map(range => range.end)) });
+  function openPhraseAudition() {
+    if (recordingRef.current || modalRef.current || !finishNumberDraft()) return;
+    if (projectRef.current!==project || selectedRegionsRef.current!==selectedRegions ||
+        selectedAudioClipsRef.current!==selectedAudioClips || instrumentFilterRef.current!==instrumentFilter) {
+      setMessage('工程或选区已变化，请重新选择。'); return;
+    }
+    if (focus==='piano' ? !selectedNotes.size : !selectedRegions.size || selectedAudioClips.size) {
+      setMessage('请单独选择要试听的 MIDI 片段或音符。');return;
+    }
+    stop();setModal('audition-phrase');
   }
+  function setSelectionCycle(kind:LocatorSelection['kind'], fit:LocatorFit) {
+    if (recordingRef.current || !finishNumberDraft()) return;
+    if (projectRef.current!==project || selectedRegionsRef.current!==selectedRegions ||
+        selectedAudioClipsRef.current!==selectedAudioClips || instrumentFilterRef.current!==instrumentFilter) {
+      setMessage('工程或选区已变化，请重新选择。'); return;
+    }
+    try {
+      const target:LocatorSelection=kind==='notes'
+        ? {kind,primaryId:selectedRegion,ids:selectedNotes,roll:multi}
+        : {kind,regions:selectedRegions,audio:selectedAudioClips};
+      changeCycleRange(selectionLocators(project,target,fit,arrangementVisibility.visible));
+    } catch (error) { setMessage(error instanceof Error ? error.message : '未设置循环。'); }
+  }
+  // The arrangement's existing toolbar is explicitly clip-based, even when
+  // a piano roll happens to have a retained note selection.
+  function cycleSelection() { setSelectionCycle('clips','exact'); }
   function toggleCycle() {
     if (!project.cycle) { cycleSelection(); return; }
-    const enabled = !project.cycle.enabled; setLoop(enabled);
-    commit(enabled ? '启用局部循环' : '关闭局部循环', p => { if (p.cycle) p.cycle.enabled = enabled; });
+    if (!finishNumberDraft()) return;
+    const enabled = !project.cycle.enabled;
+    runEditCommand('cycle.toggle', { enabled }, enabled ? '启用局部循环' : '关闭局部循环');
   }
-  async function audition(midi: number, note?: Note, origin = note ? Math.max(0, sourceOrigin + note.tick) : positionRef.current) {
+  async function audition(midi: number, note?: Note, origin = note ? Math.max(0, sourceOrigin + note.tick) : positionRef.current, auditionTrack = track) {
     if (!track) return;
     try {
-      const current = projectRef.current, currentTrack = current.tracks.find(item => item.id === track.id);
+      const current = projectRef.current, currentTrack = current.tracks.find(item => item.id === auditionTrack?.id);
       if (!currentTrack) return;
       const id = note?.instrumentId ?? currentTrack.instrumentId;
       const backend = previewBackendForProject(current, library, !!window.desktop, playbackMode);
@@ -658,22 +976,27 @@ export function App() {
       chooseResourceVersion(root.versions[0], root); setMessage('目录已选择，请加载对应客户端资源。');
     } catch (error) { setMessage(String(error)); }
   }
-  function adopt(next: Project, filename?: string, path?: string, reports: Diagnostic[] = []) {
+  function adopt(next: Project, filename?: string, path?: string, reports: Diagnostic[] = [], reason: 'open'|'new'|'recover' = filename ? 'open' : 'new') {
     recordDiagnostic({ level: 'info', event: 'project.opened', fields: { format: filename?.split('.').at(-1)?.toLowerCase() ?? 'nbsx', tracks: next.tracks.length, notes: next.patterns.reduce((sum, pattern) => sum + pattern.notes.length, 0) } });
+    setShowHub(false); setHasWorkspace(true); setHubError('');
     liveClipboardTarget.current = undefined;
     instrumentFilterRef.current = '';
     setInstrumentFilter('');
-    flpOpenTicket.current++; setFlpImport(undefined); setModal(current => current === 'flp-import' || current === 'drum-presets' || current === 'audio-assist' ? null : current);
+    flpOpenTicket.current++; setFlpImport(undefined);
+    nbsTicket.current++; setNbsImport(undefined);
+    setModal(current => current === 'nbs-grid' || current === 'community' || current === 'flp-import' || current === 'drum-presets'
+      || current === 'audio-assist' || current === 'audio-import-options' || current === 'region-chords' ? null : current);
+    resetAudioTools();
     setEditorDocumentKey(value => value + 1); setPianoViewRequest(undefined);
     if (filename && /\.(?:mid|midi|nbs|flp)$/i.test(filename) && library) next.audio.profileId = library.profileId;
     stop(); numberEditOwner.current = { project: next, generation: numberEditOwner.current.generation + 1 };
     clearAudioSelection(); setLoop(!!next.cycle?.enabled);
     const ids = new Set(next.regions[0] ? [next.regions[0].id] : []); selectedRegionsRef.current = ids; setSelectedRegions(ids);
-    history.current = []; future.current = []; projectRef.current = next; savedSnapshot.current = next; setProject(next); setSelectedTrack(next.regions[0]?.trackId ?? next.tracks[0]?.id ?? ''); setSelectedRegion(next.regions[0]?.id ?? ''); setSelectedNotes(new Set()); seek(0);
-    setDirty(false); setFilePath(filename?.endsWith('.nbsx') ? path : undefined); setImportDiagnostics(reports); setRevision(v => v + 1);
+    session.replace(next, reason); savedSnapshot.current = next; setSelectedTrack(next.regions[0]?.trackId ?? next.tracks[0]?.id ?? ''); setSelectedRegion(next.regions[0]?.id ?? ''); setSelectedNotes(new Set()); seek(0);
+    setDirty(false); setFilePath(filename?.toLowerCase().endsWith('.nbsx') ? path : undefined); setImportDiagnostics(reports);
     setMessage(`${filename ? '已打开 ' + filename : '新建工程'} · ${next.tracks.length} 条轨道`);
     void engine.loadProjectSamples(next).catch(error => setMessage(`工程采样加载失败：${String(error)}`));
-    if (filename?.endsWith('.nbsx') && window.desktop && library && next.audio.profileId !== library.profileId) {
+    if (filename?.toLowerCase().endsWith('.nbsx') && window.desktop && library && next.audio.profileId !== library.profileId) {
       const version = next.audio.profileId.replace(/^java-/, ''), index = `${releaseIdentity(version)?.assetIndex}.json`;
       const matching = roots.find(r => r.versions.some(v => v === version || v.startsWith(`${version}-`)) && r.indexes.includes(index));
       const instance = matching?.versions.find(v => v === version) ?? matching?.versions.find(v => v.startsWith(`${version}-`));
@@ -681,15 +1004,47 @@ export function App() {
       else setMessage(`已打开 ${filename} · 未找到目标 ${version} 的本机声音资源，请在设置中选择匹配版本。`);
     }
   }
-  async function openBytes(name: string, bytes: Uint8Array, path?: string) {
+  async function chooseNbsGrid(browserFile?: File) {
+    if (recordingRef.current || modalRef.current || !finishNumberDraft()) return;
+    if (!browserFile && !window.desktop) { nbsFileInput.current?.click(); return; }
+    const project=projectRef.current, revision=session.revision;
+    const token=++nbsTicket.current;
+    try {
+      const file=browserFile ? {name:browserFile.name,bytes:new Uint8Array(await browserFile.arrayBuffer()),path:undefined} :
+        await window.desktop!.openFile('project');
+      if (!file || token!==nbsTicket.current || modalRef.current) return;
+      if (recordingRef.current || projectRef.current!==project || session.revision!==revision) {
+        setMessage('当前工程已更改，请重新选择文件。'); return;
+      }
+      if (!/\.nbs$/i.test(file.name)) throw new Error('此入口仅用于 .nbs 文件，其它文件请用「打开 / 导入」。');
+      const header=inspectNbsHeader(file.bytes);
+      setNbsImport({file,header,project,revision,token});
+      setModal('nbs-grid');
+    } catch (error) { if (token===nbsTicket.current) openFailure(error); }
+  }
+  function closeNbsGrid() {
+    nbsTicket.current++; setNbsImport(undefined);
+    setModal(current=>current==='nbs-grid'?null:current);
+  }
+  function applyNbsGrid(options:NbsImportOptions) {
+    const pending=nbsImport;
+    if (!pending || modalRef.current!=='nbs-grid' || pending.token!==nbsTicket.current) return;
+    closeNbsGrid();
+    if (recordingRef.current || projectRef.current!==pending.project || session.revision!==pending.revision) {
+      setMessage('当前工程已更改，请重新导入。'); return;
+    }
+    const {name,bytes,path}=pending.file;
+    void openBytes(name,bytes,path,options);
+  }
+  async function openBytes(name: string, bytes: Uint8Array, path?: string, nbsOptions?:NbsImportOptions) {
     try {
       if (!finishNumberDraft()) return;
       if (/\.flp$/i.test(name)) { await beginFlpImport(name, bytes, path); return; }
       const ext = name.split('.').at(-1)?.toLowerCase();
       let candidate: Project, reports: Diagnostic[] = [];
-      if (ext === 'nbsx') candidate = openNbsx(bytes);
+      if (ext === 'nbsx') candidate = openNbsx(bytes, warning => reports.push(warning));
       else if (ext === 'mid' || ext === 'midi') { const result = importMidi(bytes, name); candidate = result.project; reports = result.diagnostics; }
-      else if (ext === 'nbs') { const result = importNbs(bytes, name); candidate = result.project; reports = result.diagnostics; }
+      else if (ext === 'nbs') { const result = importNbs(bytes, name, nbsOptions); candidate = result.project; reports = result.diagnostics; }
       else throw new Error('请选择 MIDI、NBS、FLP 或 NBSX 文件。');
       validateProject(candidate);
       finishHeld.current();
@@ -697,19 +1052,22 @@ export function App() {
       if (!await confirmProjectReplacement()) return;
       if (projectRef.current !== previous) { setMessage('当前工程已更改，请重新打开文件。'); return; }
       adopt(candidate, name, ext === 'nbsx' ? path : undefined, reports);
+      if (ext === 'nbsx' && reports.length) setMessage(reports[0].message);
+      rememberProject(path);
       if (ext !== 'nbsx') { savedSnapshot.current = undefined; setDirty(true); }
       await clearPreviousRecovery(previous.id);
-    } catch (error) { recordDiagnostic({ level: 'error', event: 'project.open.failed', fields: { error } }); setMessage(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { recordDiagnostic({ level: 'error', event: 'project.open.failed', fields: { error } }); openFailure(error); }
   }
   function cancelFlpImport() {
     flpOpenTicket.current++; setFlpImport(undefined); setModal(null); setMessage('已取消 FLP 导入。');
   }
-  function isCurrentFlpImport(ticket: number, owner: { project: Project; generation: number }) {
-    return ticket === flpOpenTicket.current && projectRef.current === owner.project && numberEditOwner.current.generation === owner.generation;
+  function isCurrentFlpImport(ticket: number, owner: { project: Project; generation: number; revision: number }) {
+    return ticket === flpOpenTicket.current && projectRef.current === owner.project
+      && numberEditOwner.current.generation === owner.generation && session.revision === owner.revision;
   }
   async function beginFlpImport(name: string, bytes: Uint8Array, path?: string) {
     finishHeld.current();
-    const ticket = ++flpOpenTicket.current, owner = { ...numberEditOwner.current, project: projectRef.current };
+    const ticket = ++flpOpenTicket.current, owner = { ...numberEditOwner.current, project: projectRef.current, revision: session.revision };
     setFlpImport(undefined); setModal('flp-import'); setMessage(`正在读取 ${name}…`);
     try {
       let plan = await prepareFlpImport(bytes, name);
@@ -719,20 +1077,20 @@ export function App() {
           const checks = await window.desktop.inspectFlpSamples(path, plan.channels.filter(channel => channel.kind === 0 && channel.sample).map(channel => ({ id: channel.id, path: channel.sample })));
           if (!isCurrentFlpImport(ticket, owner)) return;
           plan = withFlpSampleChecks(plan, checks);
-        } catch { plan = { ...plan, warnings: [...plan.warnings, '本机采样文件未能核对，请手动确认音色与采样基准。'] }; }
+        } catch { plan = { ...plan, warnings: [...plan.warnings, '本机采样文件未能核对，已采用默认映射。'] }; }
       }
       if (!isCurrentFlpImport(ticket, owner)) return;
-      setFlpImport({ plan, ticket, owner }); setMessage('FLP 已读取，请确认导入音色与采样基准。');
+      setFlpImport({ plan, path, ticket, owner }); setMessage('FLP 已读取，可直接导入或调整声道映射。');
     } catch (error) {
       if (ticket !== flpOpenTicket.current) return;
-      setFlpImport(undefined); setModal(null); setMessage(error instanceof Error ? error.message : String(error));
+      setFlpImport(undefined); setModal(null); openFailure(error);
     } finally {
       if (ticket === flpOpenTicket.current && !isCurrentFlpImport(ticket, owner)) {
         cancelFlpImport(); setMessage('读取期间当前工程已更改，请重新打开 FLP。');
       }
     }
   }
-  async function finishFlpImport(choices: FlpChannelChoice[], acknowledgeWarnings: boolean) {
+  async function finishFlpImport(choices: FlpChannelChoice[]) {
     const pending = flpImport;
     if (!pending) return;
     if (flpCommitTicket.current === pending.ticket) return;
@@ -740,16 +1098,16 @@ export function App() {
     flpCommitTicket.current = pending.ticket;
     try {
       // Build and validate the complete replacement before discarding anything.
-      const result = importFlp(pending.plan, choices, { acknowledgeWarnings });
+      const result = importFlp(pending.plan, choices);
       const previous = projectRef.current;
       if (!await confirmProjectReplacement()) return;
       if (!isCurrentFlpImport(pending.ticket, pending.owner)) return;
-      adopt(result.project, pending.plan.filename, undefined, result.diagnostics); savedSnapshot.current = undefined; setDirty(true);
+      adopt(result.project, pending.plan.filename, undefined, result.diagnostics); rememberProject(pending.path); savedSnapshot.current = undefined; setDirty(true);
       await clearPreviousRecovery(previous.id);
     } catch (error) { if (pending.ticket === flpOpenTicket.current) setMessage(error instanceof Error ? error.message : String(error)); }
     finally { if (flpCommitTicket.current === pending.ticket) flpCommitTicket.current = undefined; }
   }
-  async function open() { if (!finishNumberDraft()) return; if (window.desktop) { try { const file = await window.desktop.openFile('project'); if (file) await openBytes(file.name, file.bytes, file.path); } catch (error) { setMessage(String(error)); } } else fileInput.current?.click(); }
+  async function open() { if (!finishNumberDraft()) return; if (window.desktop) { try { const file = await window.desktop.openFile('project'); if (file) await openBytes(file.name, file.bytes, file.path); } catch (error) { openFailure(error); } } else fileInput.current?.click(); }
   function projectForSave(base = projectRef.current): Project {
     const next = structuredClone(base);
     if (portable && library) for (const id of new Set(renderNoteEvents(next, true).notes.map(n => n.effectiveInstrument))) {
@@ -778,7 +1136,7 @@ export function App() {
       const saved = window.desktop ? await window.desktop.saveFile(name, bytes, as ? undefined : filePath) : (download(name, bytes), name);
       if (saved) {
         const matches = projectRef.current === snapshot || (pending.noteCount > 0 && recordingProjectsEqual(projectRef.current, snapshot));
-        savedSnapshot.current = matches ? projectRef.current : snapshot; setFilePath(saved); setDirty(!matches);
+        savedSnapshot.current = matches ? projectRef.current : snapshot; setFilePath(saved); setDirty(!matches); rememberProject(saved);
         setMessage(`已保存 ${name}${projectUsesExternalAudio(next) ? ' · 音频资源在同名 .assets 文件夹，移动时请一起移动' : portable ? ' · 便携工程' : ''}${pending.noteCount ? ' · 包含按下中的音符快照' : ''}`);
         if (matches) {
           if (window.desktop) await window.desktop.clearRecovery(snapshot.id).catch(error => setMessage(`工程已保存，但恢复副本未能清理：${String(error)}`));
@@ -791,10 +1149,10 @@ export function App() {
     } catch (error) { lastSaveError.current = error instanceof Error ? error.message : String(error); setMessage(lastSaveError.current); }
     return false;
   }
-  async function newProject() {
+  async function newProject(demo = false) {
     if (!finishNumberDraft()) return;
     finishHeld.current();
-    const next = createProject(), previous = projectRef.current;
+    const next = demo ? createDemo() : createProject(), previous = projectRef.current;
     if (!await confirmProjectReplacement() || projectRef.current !== previous) return;
     adopt(next);
     await clearPreviousRecovery(previous.id);
@@ -830,7 +1188,13 @@ export function App() {
   }
   function restoreRecovery() {
     if (!recovery) return;
-    try { const next = openNbsx(recovery.bytes); adopt(next, recovery.name); setRecovery({ ...recovery, projectId: next.id }); savedSnapshot.current = undefined; setDirty(true); setModal(null); setMessage('已恢复未保存的内容，请保存为 NBSX 工程。'); }
+    try {
+      const reports: Diagnostic[] = [];
+      const next = openNbsx(recovery.bytes, warning => reports.push(warning));
+      adopt(next, recovery.name, undefined, reports, 'recover'); setRecovery({ ...recovery, projectId: next.id });
+      savedSnapshot.current = undefined; setDirty(true); setModal(null);
+      setMessage(['已恢复未保存的内容，请保存为 NBSX 工程。', ...reports.map(report => report.message)].join(' '));
+    }
     catch (error) { setMessage(`恢复失败：${String(error)}`); }
   }
   async function discardRecovery() {
@@ -839,19 +1203,17 @@ export function App() {
   }
   function undo() {
     if (playbackMode === 'native-compare') stop(); else finishHeld.current();
-    const entry = history.current.pop(); if (!entry) return;
-    future.current.push({ label: entry.label, project: projectRef.current, selection: selectionSnapshot() });
+    const entry = session.step('undo',selectionSnapshot()); if (!entry) return;
     numberEditOwner.current = { project: entry.project, generation: numberEditOwner.current.generation + 1 };
-    projectRef.current = entry.project; setProject(entry.project); restoreSelection(entry.project, entry.selection);
-    setDirty(entry.project !== savedSnapshot.current); setRevision(v => v + 1); setMessage(`撤销：${entry.label}`);
+    restoreSelection(entry.project, entry.selection, true);
+    setDirty(entry.project !== savedSnapshot.current); setMessage(`撤销：${entry.label}`);
   }
   function redo() {
     if (playbackMode === 'native-compare') stop(); else finishHeld.current();
-    const entry = future.current.pop(); if (!entry) return;
-    history.current.push({ label: entry.label, project: projectRef.current, selection: selectionSnapshot() });
+    const entry = session.step('redo',selectionSnapshot()); if (!entry) return;
     numberEditOwner.current = { project: entry.project, generation: numberEditOwner.current.generation + 1 };
-    projectRef.current = entry.project; setProject(entry.project); restoreSelection(entry.project, entry.selection);
-    setDirty(entry.project !== savedSnapshot.current); setRevision(v => v + 1); setMessage(`重做：${entry.label}`);
+    restoreSelection(entry.project, entry.selection, true);
+    setDirty(entry.project !== savedSnapshot.current); setMessage(`重做：${entry.label}`);
   }
   function copyNotes(context: NoteCommandContext = { project: projectRef.current, focus, track, region, pattern, selected, selectedNotes, meterMap, sourceOrigin, editorDocumentKey }) {
     const { project, focus, track, selected, editorDocumentKey } = context;
@@ -873,6 +1235,7 @@ export function App() {
       if (context.current && !context.current()) return false;
       editNotes('剪切音符', notes => notes.filter(note => !selectedNotes.has(note.id)), context);
       if (projectRef.current === previous) return false;
+      reportPianoEdit(context.pattern!.id, context.region!.id, { kind: 'delete', ids: selectedNotes });
       clipboard.current = next; setSelectedNotes(new Set()); setMessage(`已剪切 ${selected.length} 个音符`); return true;
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); return false; }
   }
@@ -896,6 +1259,8 @@ export function App() {
         const required = plan.notes.reduce((end, note) => Math.max(end, note.tick + 1), 1);
         growEditedPattern(next, r, pt, required);
       });
+      if (projectRef.current === snapshot) return;
+      if (!duplicate && plan.notes.length > 1) reportPianoEdit(pattern.id, region.id, { kind: 'paste', bounds: pianoPasteBounds(plan.notes) });
       setSelectedNotes(new Set(plan.notes.map(note => note.id))); setFocus('piano');
       if (plan.instruments.length || plan.assets.length) {
         const pastedProject = projectRef.current;
@@ -918,6 +1283,7 @@ export function App() {
     if (!finishNumberDraft()) return;
     if (!sameClipboardTarget() || numberEditOwner.current.project !== projectRef.current) { setMessage(`工程或选择已更改，请重新执行${action}。`); return; }
     const snapshot = projectRef.current, owner = numberEditOwner.current;
+    if (multi && focus === 'piano' && snapshot !== project) { setMessage('工程已更改，请重新执行本次操作。'); return; }
     const current = () => {
       const valid = projectRef.current === snapshot && numberEditOwner.current === owner && sameClipboardTarget();
       if (!valid) setMessage(`工程或选择已更改，请重新执行${action}。`);
@@ -940,10 +1306,56 @@ export function App() {
     if (kind !== 'audio') audioClipboard.current = undefined;
     setClipboardRevision(value => value + 1);
   }
+  function captureMultiSelection(context: NoteCommandContext, cut = false): boolean {
+    if (!multi || !context.current?.()) return false;
+    try {
+      const next = captureRollNotes(context.project, multi, context.selectedNotes, arrangementVisibility.visible, context.editorDocumentKey, cut);
+      if (!context.current()) return false;
+      if (cut) {
+        commit('跨片段剪切音符', draft => {
+          commitMultiRoll(draft, multi, multi.pattern.notes.filter(n => !context.selectedNotes.has(n.id)));
+        });
+        if (projectRef.current === context.project) return false;
+        setSelectedNotes(new Set());
+      }
+      clipboard.current = next;
+      copiedKind('notes');
+      setMessage(`已${cut ? '剪切' : '复制'} ${next.notes.length} 个音符 · 在播放头粘贴到「写入」片段`);
+      return true;
+    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); return false; }
+  }
+  function pasteRollSelection(context: NoteCommandContext, duplicate = false) {
+    const { project: snapshot, region: destination, current } = context;
+    if (!destination || !current?.()) return;
+    try {
+      const source = duplicate && multi
+        ? captureRollNotes(snapshot, multi, context.selectedNotes, arrangementVisibility.visible, context.editorDocumentKey)
+        : clipboard.current;
+      if (!source) return;
+      const time = duplicate
+        ? source.notes.reduce((end, n) => Math.max(end, n.tick + Math.max(1, n.duration)), 0)
+        : positionRef.current;
+      const at = duplicate ? time : context.meterMap.snap(time, preferences.snap ? snapshot.ppq * 4 / preferences.snap : 1);
+      const plan = planRollPaste(snapshot, destination, multi, source, at, arrangementVisibility.visible, context.editorDocumentKey);
+      if (!current()) return;
+      let ids = new Set<string>();
+      commit(duplicate ? '独立复制音符' : '粘贴音符', draft => { ids = plan.apply(draft); });
+      if (projectRef.current === snapshot) return;
+      setSelectedNotes(ids);
+      setFocus('piano');
+      const name = destination.name || context.pattern?.name || context.track?.name;
+      setMessage([`已写入「${name}」· ${ids.size} 个音符 · ${context.meterMap.format(at)}`, ...plan.diagnostics.map(d => d.message)].join(' '));
+      if (plan.instruments.length || plan.assets.length) {
+        const pasted = projectRef.current;
+        void engine.loadProjectSamples(pasted).catch(error => { if (projectRef.current === pasted) setMessage(`粘贴音符已保留，但采样加载失败：${String(error)}`); });
+      }
+    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
+  }
   function copySelection() {
     if (focus === 'arrangement' && selectedAudioClipsRef.current.size) return copyAudioSelection();
     const target = clipboardCommandTarget(); if (!target) return false;
     if (target.context.focus === 'piano') {
+      if (multi) return captureMultiSelection(target.context);
       if (!copyNotes(target.context)) return false;
       copiedKind('notes'); return true;
     }
@@ -957,7 +1369,11 @@ export function App() {
   function cutSelection() {
     if (focus === 'arrangement' && selectedAudioClipsRef.current.size) { copyAudioSelection(true); return; }
     const target = clipboardCommandTarget(); if (!target) return;
-    if (target.context.focus === 'piano') { if (cutNotes(target.context)) copiedKind('notes'); return; }
+    if (target.context.focus === 'piano') {
+      if (multi) captureMultiSelection(target.context, true);
+      else if (cutNotes(target.context)) copiedKind('notes');
+      return;
+    }
     try {
       const problem = regionGroupProblem(target.snapshot, target.ids, target.filter); if (problem) throw new Error(problem);
       const next = createRegionClipboard(target.snapshot, target.ids, editorDocumentKey, target.primaryId);
@@ -972,7 +1388,9 @@ export function App() {
     const target = clipboardCommandTarget(); if (!target) return;
     if (target.context.focus === 'piano') {
       if (lastClipboardKind.current !== 'notes') { setMessage(lastClipboardKind.current === 'regions' ? '剪贴板中是片段，请在编曲区粘贴。' : '剪贴板中没有音符。'); return; }
-      pasteNotes(false, target.context); return;
+      if (multi || clipboard.current?.sourceTrackIds) pasteRollSelection(target.context);
+      else pasteNotes(false, target.context);
+      return;
     }
     if (lastClipboardKind.current !== 'regions' || !regionClipboard.current) { setMessage(lastClipboardKind.current === 'notes' ? '剪贴板中是音符，请在钢琴卷帘中粘贴。' : '剪贴板中没有片段。'); return; }
     try {
@@ -985,6 +1403,7 @@ export function App() {
         next.instruments = next.instruments.concat(plan.instruments); next.assets = next.assets.concat(plan.assets);
       });
       if (projectRef.current === target.snapshot) return;
+      clipPlacement.current = { project: projectRef.current, regions: plan.regions };
       selectRegionGroup(new Set(plan.regions.map(item => item.id)), plan.primaryRegionId);
       const pastedProject = projectRef.current;
       if (plan.instruments.length || plan.assets.length) void engine.loadProjectSamples(pastedProject).catch(error => { if (projectRef.current === pastedProject) setMessage(`粘贴片段已保留，但采样加载失败：${String(error)}`); });
@@ -994,6 +1413,11 @@ export function App() {
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
   }
   function duplicate() {
+    if (multi && focus === 'piano') {
+      const target = clipboardCommandTarget();
+      if (target) pasteRollSelection(target.context, true);
+      return;
+    }
     if (focus === 'piano') { if (selected.length) pasteNotes(true); return; }
     duplicateCurrentRegion();
   }
@@ -1024,6 +1448,8 @@ export function App() {
       const at = duplicate ? Math.max(...copied.clips.map(c => timing.tick(timing.seconds(c.start) + c.durationSeconds))) : createMeterMap(snapshot).snap(Math.max(0, positionRef.current), preferences.snap ? snapshot.ppq * 4 / preferences.snap : 1);
       const plan = planAudioClipPaste(snapshot, copied, at, duplicate ? undefined : selectedTrack || undefined, editorDocumentKey, visible);
       commit(duplicate ? '独立复制音频片段' : '粘贴音频片段', p => { p.tracks.push(...plan.tracks); (p.audioClips ??= []).push(...plan.clips); p.assets.push(...plan.assets); });
+      if (projectRef.current === snapshot) return;
+      if (!duplicate) clipPlacement.current = { project: projectRef.current, audioClips: plan.clips };
       selectAudioClips(new Set(plan.clips.map(c => c.id)), plan.primaryClipId);
       setMessage(`已${duplicate ? '复制' : '粘贴'} ${plan.clips.length} 个音频片段 · 素材安全复用，片段可独立移动和静音`);
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
@@ -1031,13 +1457,15 @@ export function App() {
   function copyMovedRegions(changes: RegionMove[]) {
     if (!finishNumberDraft() || !changes.length) return;
     try {
-      const snapshot = projectRef.current, ids = new Set(changes.map(item => item.id)), visible = new Set(filterTracks(snapshot.tracks, instrumentFilterRef.current).map(t => t.id));
+      const snapshot = projectRef.current, ids = new Set(changes.map(item => item.id)), visible = arrangementTrackVisibility(snapshot,instrumentFilterRef.current).editable;
       const issue = regionGroupProblem(snapshot, ids, instrumentFilterRef.current); if (issue) throw new Error(issue);
       const copied = createRegionClipboard(snapshot, ids, editorDocumentKey, changes[0].id);
       const first = copied.regions.find(item => item.trackId === copied.tracks[0].id)!;
       const target = changes.find(item => item.id === first.id)!;
       const plan = planRegionPaste(snapshot, copied, Math.min(...changes.map(item => item.start)), target.trackId, editorDocumentKey, visible);
       commit('拖动复制片段', p => { p.tracks.push(...plan.tracks); p.patterns.push(...plan.patterns); p.regions.push(...plan.regions); p.instruments.push(...plan.instruments); p.assets.push(...plan.assets); });
+      if (projectRef.current === snapshot) return;
+      clipPlacement.current = { project: projectRef.current, regions: plan.regions };
       selectRegionGroup(new Set(plan.regions.map(item => item.id)), plan.primaryRegionId);
       setMessage(`已创建 ${plan.regions.length} 个独立片段副本；原片段保留`);
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
@@ -1046,7 +1474,7 @@ export function App() {
     if (selectedAudioClipsRef.current.size) { splitAudioSelection(); return; }
     const target = clipboardCommandTarget('片段拆分'); if (!target) return;
     try {
-      const tick = positionRef.current, visible = new Set(filterTracks(target.snapshot.tracks, target.filter).map(item => item.id));
+      const tick = Math.round(positionRef.current), visible = new Set(filterTracks(target.snapshot.tracks, target.filter).map(item => item.id));
       const problem = regionGroupProblem(target.snapshot, target.ids, target.filter); if (problem) { setMessage(problem); return; }
       const inspected = inspectRegionSplit(target.snapshot, target.ids, tick, visible);
       if (!inspected.ok) { setMessage(inspected.reason); return; }
@@ -1062,6 +1490,7 @@ export function App() {
   function regionSplitProblem(value: Project, ids: ReadonlySet<string>, filter: string, tick: number, cachedProblem?: string, candidates?: readonly Region[]): string {
     const problem = cachedProblem ?? regionGroupProblem(value, ids, filter); if (problem) return problem;
     if (!Number.isFinite(tick)) return '播放头位置无效。';
+    tick = Math.round(tick);
     let count = 0;
     for (const item of candidates ?? value.regions) if (ids.has(item.id)) {
       const delta = tick - item.start;
@@ -1077,15 +1506,16 @@ export function App() {
     const patterns = new Set(value.patterns.map(item => item.id));
     const group = value.regions.filter(item => ids.has(item.id));
     if (group.length !== ids.size || group.some(item => !tracks.has(item.trackId) || !patterns.has(item.patternId))) return '所选片段已失效，请重新选择。';
-    const hidden = group.filter(item => filter && tracks.get(item.trackId)?.instrumentId !== filter).length;
+    const visible=arrangementTrackVisibility(value,filter).visible;
+    const hidden=group.filter(item=>!visible.has(item.trackId)).length;
     const locked = !readOnly && group.some(item => tracks.get(item.trackId)?.locked);
     return [hidden ? `${hidden} 个所选片段被隐藏，请先显示全部所选。` : '', locked ? '所选片段包含锁定轨道，请先解锁。' : ''].filter(Boolean).join(' ');
   }
-  function regionGroupEditable(): boolean {
+  function regionGroupEditable(ids:ReadonlySet<string>=selectedRegionsRef.current): boolean {
     if (numberEditOwner.current.generation !== numberGeneration || numberEditOwner.current.project !== projectRef.current || projectRef.current !== project) {
       setMessage('工程已更改，请重新选择后再操作。'); return false;
     }
-    const problem = regionGroupProblem(projectRef.current, selectedRegionsRef.current, instrumentFilterRef.current);
+    const problem = regionGroupProblem(projectRef.current, ids, instrumentFilterRef.current);
     if (problem) { setMessage(problem); return false; }
     return true;
   }
@@ -1095,14 +1525,317 @@ export function App() {
   function addDrumTrack() {
     addProjectTrack(true);
   }
+  function openNoteEvents() {
+    if (recordingRef.current || !finishNumberDraft()) return;
+    if (focus!=='piano' || !region || !pattern) { setMessage('请先在钢琴卷帘中打开一个或多个片段。'); return; }
+    setModal('note-events');
+  }
+  function locateEvents(source:NoteScopeSource, ids:ReadonlySet<string>) {
+    if (!ids.size) throw new Error('请先在事件表中选择音符。');
+    applyNoteFilter(source,ids,false);
+    setPianoViewRequest(v=>({id:(v?.id ?? 0)+1,mode:'selection'}));
+  }
+  function applyEventTiming(snapshot:NoteScopeSource,plan:TimeShapePlan,accepted:boolean) {
+    const source=plan.source;
+    if (plan.command.kind!=='events' || recordingRef.current || source.project!==projectRef.current ||
+        source.project!==snapshot.project || source.primary.id!==selectedRegion || source.roll!==multi ||
+        snapshot.input!==selectedNotes || selectedRegionsRef.current!==selectedRegions ||
+        instrumentFilter!==instrumentFilterRef.current || source.selected.some(hit=>!arrangementVisibility.editable.has(hit.track.id)))
+      throw new Error('工程或事件表已变化，请重新打开。');
+    const next=checkedSelection(snapshot,source.ids);
+    stop();
+    commit('微调事件时间',draft=>{commitTimeShape(draft,plan,accepted);});
+    if (projectRef.current===source.project) throw new Error('事件时间未变化。');
+    filteredNotes.current={ids:next,owners:filterOwners(snapshot,next)};
+    filterHistory.current=undefined;
+    setSelectedNotes(next);setFocus('piano');setModal(null);
+    setPianoViewRequest(v=>({id:(v?.id ?? 0)+1,mode:'selection'}));
+    setMessage('已微调 '+plan.changes.size+' 个音符事件 · 可一步撤销');
+  }
+  function openNoteFilter(initial?:NoteRule['kind']) {
+    if (recordingRef.current || focus !== 'piano' || !pattern || !region || !finishNumberDraft()) return;
+    setFilterStart(initial); setModal('note-filter');
+  }
+  function selectCycleNotes() {
+    if (recordingRef.current || focus!=='piano' || !region || !pattern || !finishNumberDraft()) {
+      if (!recordingRef.current && focus!=='piano') setMessage('请在钢琴卷帘中使用「选中循环区内起音」。');
+      return;
+    }
+    try {
+      const source=noteScopeSource(project,region.id,selectedNotes,arrangementVisibility.editable,multi);
+      const plan=planCycleSelection(source);
+      if (!plan.matched) { setMessage('循环区内没有可编辑的起音，原选区保持不变。'); return; }
+      if (!plan.changed) { setMessage('已选中循环区内的 '+plan.matched+' 个可编辑起音。'); return; }
+      applyNoteFilter(source,plan.next,false);
+    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
+  }
+  function selectKeyboardRows(from:number,to:number,mode:PitchRowMode) {
+    if (!region || recordingRef.current || modal || projectRef.current!==project ||
+        selectedRegionsRef.current!==selectedRegions || instrumentFilterRef.current!==instrumentFilter) return;
+    try {
+      const source=noteScopeSource(project,region.id,selectedNotes,arrangementVisibility.editable,multi);
+      const ids=selectPitchRows(source,from,to,mode);
+      return applyNoteFilter(source,ids,false);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    }
+  }
+  function applyNoteFilter(source:NoteScopeSource, result:ReadonlySet<string>, restore:boolean) {
+    if (recordingRef.current || projectRef.current !== source.project || source.primary.id !== selectedRegion ||
+        source.roll !== multi || selectedRegionsRef.current !== selectedRegions || selectedNotes !== source.input ||
+        instrumentFilter !== instrumentFilterRef.current || (restore && result !== restoreFilter))
+      throw new Error('工程或选区已变化，请重新筛选。');
+    const next=checkedSelection(source,result);
+    filteredNotes.current={ids:next,owners:filterOwners(source,next)};
+    filterHistory.current=restore ? undefined : {revision,regions:selectedRegions,primary:selectedRegion,
+      filter:instrumentFilter,before:new Set(source.selected.map(hit=>hit.note.id)),after:next};
+    setSelectedNotes(next); setFocus('piano'); setModal(null);
+    setMessage(restore ? '已恢复筛选前的可编辑选区' : '已选 '+next.size+' 个音符 · 再次打开「按条件选择音符」可恢复原选区');
+    return next;
+  }
+  function openRegionTranspose() {
+    if (recordingRef.current || (focus==='piano' && !canEditSelection) || !selectedRegions.size ||
+        selectedAudioClipsRef.current.size || !finishNumberDraft()) return;
+    stop();setModal('transpose-regions');
+  }
+  function applyRegionTranspose(plan:RegionTransposePlan,accepted:boolean) {
+    const s=plan.source;
+    if (recordingRef.current || projectRef.current!==s.project ||
+        selectedRegionsRef.current!==s.ids || selectedAudioClipsRef.current.size ||
+        instrumentFilterRef.current!==s.filter ||
+        (s.selection ? focus!=='piano' || selectedNotes!==s.selection.ids || s.selection.primaryId!==selectedRegion ||
+          s.selection.roll!==multi : focus!=='arrangement'))
+      throw new Error('工程或选区已变化，请重新选择。');
+    commit(s.selection?'所选音符统一移调':'片段统一移调',draft=>{commitRegionTranspose(draft,plan,accepted);});
+    if (projectRef.current===s.project) throw new Error('未能移调，请重新选择。');
+    setModal(null);setMessage('已移调 '+s.noteIds.size+' 个音符 · '+plan.semitones+' 半音 · 可一步撤销');
+  }
+  function toggleNoteMute(ids:ReadonlySet<string>=selectedNotes) {
+    if (recordingRef.current || focus!=='piano' || !region || !pattern || !finishNumberDraft()) return;
+    if (projectRef.current!==project || selectedRegionsRef.current!==selectedRegions ||
+        instrumentFilterRef.current!==instrumentFilter || ids.size!==selectedNotes.size) {
+      setMessage('音符选区已更改，请重新选择。');return;
+    }
+    for (const id of ids) if (!selectedNotes.has(id)) { setMessage('音符选区已更改，请重新选择。');return; }
+    try {
+      const plan=noteMutePlan(project,region.id,selectedNotes,arrangementVisibility.editable,multi);
+      if (editNotes(plan.mute?'静音所选音符':'取消所选音符静音',plan.edit))
+        setMessage((plan.mute?'已静音 ':'已取消静音 ')+ids.size+' 个音符 · 原力度不变'+
+          (!plan.mute && plan.zero?' · 零力度仍不发声':''));
+    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
+  }
+  function selectMutedRegions() {
+    if (recordingRef.current || focus!=='arrangement' || !finishNumberDraft() ||
+        projectRef.current!==project || instrumentFilterRef.current!==instrumentFilter) return;
+    const ids=mutedRegionIds(project,instrumentFilter);
+    if (!ids.size) { setMessage('没有可编辑的静音 MIDI 片段，原选区不变。');return; }
+    selectRegionGroup(ids,ids.has(selectedRegion)?selectedRegion:undefined);
+    setMessage('已选 '+ids.size+' 个静音 MIDI 片段 · 不含锁定、折叠、筛选外或仅轨道静音的片段');
+  }
+  function toggleRegionMute(anchor?:Region) {
+    if (recordingRef.current || focus!=='arrangement' || !selectedRegions.size ||
+        selectedAudioClipsRef.current.size || !finishNumberDraft()) return;
+    if (project!==projectRef.current || selectedRegions!==selectedRegionsRef.current ||
+        instrumentFilter!==instrumentFilterRef.current || (anchor && !selectedRegionGeometry.includes(anchor))) {
+      setMessage('片段或选区已变化，请重新选择。');return;
+    }
+    // Mixed states become uniformly muted. Undo restores the exact prior mix.
+    const mute=selectedRegionGeometry.some(r=>!r.muted);
+    try {
+      commit(mute?'静音所选片段':'取消所选片段静音',p=>setRegionMute(p,selectedRegions,mute,instrumentFilter));
+      if (projectRef.current!==project) setMessage((mute?'已静音 ':'已取消静音 ')+selectedRegions.size+' 个 MIDI 片段 · 共享源不变');
+    } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
+  }
+  function openNoteRepeat() {
+    if (recordingRef.current || !canEditSelection || !pattern || !region || !finishNumberDraft()) return;
+    stop();setModal('repeat-notes');
+  }
+  function applyNoteRepeat(plan:NoteRepeatPlan) {
+    const s=plan.source;
+    if (recordingRef.current || projectRef.current!==s.project || selectedNotes!==s.ids ||
+        selectedRegionsRef.current!==selectedRegions || s.primaryId!==selectedRegion || s.roll!==multi ||
+        instrumentFilterRef.current!==instrumentFilter || arrangementVisibility.editable!==s.editable ||
+        focus!=='piano' || !canEditSelection)
+      throw new Error('工程或选区已变化，请重新选择音符。');
+    let last=new Set<string>();
+    commit('多次重复音符',draft=>{last=commitNoteRepeat(draft,plan);});
+    if (projectRef.current===s.project || !last.size) throw new Error('未能重复音符，请重新选择。');
+    setSelectedNotes(last);setModal(null);setFocus('piano');
+    setMessage('新增 '+plan.count+' 个音符 · 已选中最后一份 · 可一步撤销');
+  }
+  function openRegionRepeat() {
+    if (recordingRef.current || focus!=='arrangement' || !selectedRegions.size ||
+        selectedAudioClipsRef.current.size || !finishNumberDraft()) return;
+    stop();setModal('repeat-regions');
+  }
+  function applyRegionRepeat(plan:RegionRepeatPlan) {
+    if (recordingRef.current || projectRef.current!==plan.project ||
+        selectedRegionsRef.current!==plan.ids || selectedAudioClipsRef.current.size ||
+        instrumentFilterRef.current!==plan.filter || focus!=='arrangement')
+      throw new Error('工程或选区已变化，请重新选择片段。');
+    let last:string[]=[];
+    commit('多次重复片段',draft=>{
+      last=commitRegionRepeat(draft,plan).slice(-plan.originals.length).map(r=>r.id);
+    });
+    if (projectRef.current===plan.project || !last.length) throw new Error('未能重复片段，请重新选择。');
+    const index=plan.originals.findIndex(r=>r.id===selectedRegion);
+    selectRegionGroup(new Set(last),last[Math.max(0,index)]);
+    setChordSelection(undefined);setModal(null);
+    setMessage('新增 '+plan.count+' 个片段 · 已选中最后一份 · 可一步撤销');
+  }
+  function openRegionJoin() {
+    if (recordingRef.current || focus!=='arrangement' || selectedRegions.size<2 ||
+        selectedAudioClipsRef.current.size || !finishNumberDraft()) return;
+    stop();setModal('join-regions');
+  }
+  function applyRegionJoin(plan:RegionJoinPlan,acceptVisibleOnly:boolean) {
+    if (recordingRef.current || projectRef.current!==plan.project ||
+        selectedRegionsRef.current!==plan.ids || selectedAudioClipsRef.current.size ||
+        instrumentFilterRef.current!==plan.filter || focus!=='arrangement')
+      throw new Error('工程或选区已变化，请重新选择片段。');
+    commit('按轨合并片段',draft=>{commitRegionJoin(draft,plan,acceptVisibleOnly);});
+    if (projectRef.current===plan.project) throw new Error('未能合并片段，请重新选择。');
+    const ids=new Set(plan.rows.map(row=>row.first.id));
+    const primary=plan.rows.find(row=>row.parts.some(r=>r.id===selectedRegion));
+    selectRegionGroup(ids,(primary ?? plan.rows[0]).first.id);
+    setChordSelection(undefined);setModal(null);
+    setMessage('按轨合并 · '+plan.used+' 个片段 → '+ids.size+' 个片段，原位置不变 · 可一步撤销');
+  }
+  function openSourceEdit(mode:RegionSourceMode) {
+    if (recordingRef.current || focus!=='arrangement' || !selectedRegions.size ||
+        selectedAudioClipsRef.current.size || !finishNumberDraft()) return;
+    stop(); setModal(mode==='unlink' ? 'unlink-source' : 'expand-loop');
+  }
+  function applySourceEdit(plan:RegionSourcePlan) {
+    if (recordingRef.current || projectRef.current!==plan.project ||
+        selectedRegionsRef.current!==plan.ids || selectedAudioClipsRef.current.size ||
+        instrumentFilterRef.current!==plan.filter || focus!=='arrangement')
+      throw new Error('工程或片段选区已变化，请重新选择。');
+    const label=plan.mode==='unlink' ? '原位解除共享' : '展开片段循环';
+    commit(label,draft=>{commitRegionSourceEdit(draft,plan);});
+    if (projectRef.current===plan.project) throw new Error('未完成操作，请重新选择片段。');
+    const ids=new Set(plan.targets.map(t=>t.region.id));
+    selectRegionGroup(ids,ids.has(selectedRegion)?selectedRegion:plan.targets[0].region.id);
+    setChordSelection(undefined);setModal(null);
+    setMessage(label+' · '+ids.size+' 个片段，原位置不变 · 可一步撤销');
+  }
+  function openVoiceExtract() {
+    if (recordingRef.current || !canEditSelection || !finishNumberDraft()) return;
+    stop(); setModal('extract-voice');
+  }
+  function applyVoiceExtract(plan:VoicePlan, label:string) {
+    const s=plan.source;
+    if (recordingRef.current || projectRef.current!==s.project || selectedRegion!==s.primary.id ||
+        selectedNotes!==s.input || selectedRegionsRef.current!==selectedRegions ||
+        instrumentFilter!==instrumentFilterRef.current || s.roll!==multi)
+      throw new Error('工程或所选声部已变化，请重新选择。');
+    let result:ExtractedVoice | undefined;
+    const action=plan.mode==='move' ? '分离所选音符' : '复制所选音符';
+    commit(action, draft=>{result=commitVoiceExtraction(draft,plan,label);});
+    const extracted=result as ExtractedVoice | undefined;
+    if (!extracted || projectRef.current===s.project) throw new Error('没有完成分轨，请重新选择。');
+    const ids=new Set(extracted.regions.map(r=>r.id));
+    clipPlacement.current={project:projectRef.current,regions:extracted.regions};
+    selectRegionGroup(ids,extracted.primaryId);
+    const nextRoll=projectMultiRoll(projectRef.current,ids,extracted.primaryId,
+      arrangementTrackVisibility(projectRef.current,instrumentFilter).visible);
+    const selected=nextRoll?.pattern.notes ?? extracted.patterns[0].notes;
+    setSelectedNotes(new Set(selected.map(n=>n.id)));
+    setChordSelection(undefined); setFocus('piano'); setModal(null);
+    setMessage(action+' · '+extracted.tracks.length+' 条新轨，'+extracted.regions.length+' 个独立片段 · 可一步撤销');
+  }
+  function openNoteShape(initial?:ShapeStart) {
+    if (recordingRef.current || !canEditSelection || !finishNumberDraft()) return;
+    stop(); setShapeStart(initial); setModal('note-shape');
+  }
+  function applyNoteShape(plan: ShapePlan | StrumPlan | ScalePlan | ReleasePlan | ArticulationPlan | SustainPlan | TimeShapePlan, accepted=false) {
+    const source = plan.source;
+    if (recordingRef.current || projectRef.current !== source.project || source.primary.id !== selectedRegion ||
+        source.roll !== multi || selectedRegionsRef.current !== selectedRegions || selectedNotes.size !== source.ids.size ||
+        [...selectedNotes].some(id => !source.ids.has(id)) ||
+        source.selected.some(hit => !arrangementVisibility.editable.has(hit.track.id)))
+      throw new Error('工程或音符选区已变化，请重新选择。');
+    if ('timeRows' in plan) {
+      const title=plan.command.kind==='reverse'?'音序反转':'时间缩放';
+      commit(title,draft=>{commitTimeShape(draft,plan,accepted);});
+      if (projectRef.current===source.project) throw new Error('音符时间未变化。');
+      setModal(null);setFocus('piano');
+      setMessage(title+' · 已调整 '+plan.changes.size+' 个音符 · 可一步撤销');
+      return;
+    }
+    if ('pedalEvents' in plan) {
+      commit('踏板转时值',draft=>{commitSustain(draft,plan,accepted);});
+      if (projectRef.current===source.project) throw new Error('未转换踏板，请重新选择。');
+      setModal(null); setFocus('piano');
+      setMessage('踏板转时值 · 延长 '+plan.changes.size+' 个音符，移除 '+plan.pedalEvents.size+' 条 CC64 · 可一步撤销');
+      return;
+    }
+    if ('cutRows' in plan) {
+      if (plan.command.kind==='cut' && plan.command.tick!==Math.round(positionRef.current))
+        throw new Error('播放头已移动，请重新打开切分。');
+      let ids=new Set<string>();
+      const glue=plan.command.kind==='glue';
+      commit(glue ? '同音粘合' : '音符切分',draft=>{ids=commitArticulation(draft,plan,accepted,overview?.pattern.notes.length);});
+      if (projectRef.current===source.project) throw new Error('没有可处理的选中音符。');
+      setSelectedNotes(ids);setModal(null);setFocus('piano');
+      setMessage((glue ? '同音粘合 · 移除 '+plan.removed : '音符切分 · 新增 '+plan.added)+' 次起音 · 可一步撤销');
+      return;
+    }
+    if ('releaseRows' in plan && plan.command.kind==='playhead' && plan.command.tick!==Math.round(positionRef.current))
+      throw new Error('播放头已移动，请重新打开时值编辑。');
+    const label = 'releaseRows' in plan ? (plan.command.kind==='legato' ? '连奏' : '调整音符时值') : 'pitchRows' in plan ? '音高量化' : 'strokes' in plan ? '和弦扫弦' : plan.command.kind === 'trim' ? '修剪同音重叠' : plan.command.kind === 'contour' ? '多点力度曲线' : plan.command.kind === 'dynamics' ? '力度动态' : '力度渐变';
+    commit(label, draft => {
+      if ('pitchRows' in plan) commitScaleQuantize(draft,plan,accepted);
+      else if ('releaseRows' in plan) commitReleases(draft,plan,accepted);
+      else if ('strokes' in plan) commitStrum(draft,plan);
+      else commitOutputShape(draft,plan,accepted);
+    });
+    if (projectRef.current===source.project) throw new Error('未写入音符，请重新选择。');
+    setModal(null); setMessage(label + ' · 已调整 ' + plan.changes.size + ' 个音符 · 可一步撤销');
+  }
+  function openDrumSteps() {
+    if (recordingRef.current || !finishNumberDraft()) return;
+    stop(); setModal('drum-steps');
+  }
+  function applyDrumSteps(source: DrumSource, edits: StepDraft) {
+    const p = projectRef.current;
+    if (p !== source.project || recordingRef.current || selectedRegionsRef.current.size !== 1 ||
+        !selectedRegionsRef.current.has(source.region.id) || !arrangementTrackVisibility(p,instrumentFilterRef.current).editable.has(source.track.id))
+      throw new Error('工程或编辑目标已变化，请重新选择鼓组片段。');
+    commit('编辑鼓组步进', draft => { commitDrumSteps(draft, source, edits); });
+    setChordSelection(undefined); setSelectedNotes(new Set()); setModal(null);
+    setMessage('鼓组步进已写入原片段 · 保留鼓组映射 · 可一步撤销');
+  }
+  function previewDrumSteps(source: Project, preview: Project) {
+    return auditionTemporary(source,preview,'drum-steps');
+  }
+  async function auditionTemporary(source:Project,preview:Project,owner:'drum-steps'|'audition-phrase'|'note-shape') {
+    const epoch = stopEpoch.current;
+    const current = () => epoch === stopEpoch.current && source === projectRef.current && modalRef.current === owner;
+    if (!current()) return;
+    const backend = previewBackendForProject(source, library, !!window.desktop, playbackMode);
+    if (backend.type === 'native' && window.desktop) {
+      const request = await engine.nativeRequest(preview);
+      if (!current()) return;
+      const result = await window.desktop.renderNative(request);
+      if (current()) await engine.auditionRendered(result.wav);
+    } else {
+      await ensurePreviewSamples();
+      if (current()) await engine.auditionProject(preview);
+    }
+  }
   function openDrumPresetEditor() {
     if (!track || track.locked || !finishNumberDraft()) return;
-    stop(); setModal('drum-presets');
+    stop(); setDrumEditor({trackId:track.id}); setModal('drum-presets');
+  }
+  function editDrumRow(target: DrumRowTarget) {
+    if (!track?.drumPresetId || track.locked || !finishNumberDraft()) return;
+    stop(); setDrumEditor({trackId:track.id, target}); setModal('drum-presets');
   }
   function openTrackDrumPreset(value: Track) {
     const target = projectRef.current.tracks.find(item => item.id === value.id);
     if (!target?.drumPresetId || target.locked || !finishNumberDraft()) return;
-    selectTrack(target); stop(); setModal('drum-presets');
+    selectTrack(target); stop(); setDrumEditor({trackId:target.id}); setModal('drum-presets');
   }
   function addProjectTrack(drum: boolean) {
     const target = clipboardCommandTarget('添加轨道'); if (!target) return;
@@ -1116,21 +1849,29 @@ export function App() {
       const r: Region = { id: uid(), trackId: t.id, patternId: p.id, start: 0, length: p.length, offset: 0, loop: false };
       if (!target.current()) return;
       commit(drum ? '添加鼓组轨道' : '添加轨道', next => { next.tracks.push(t); next.patterns.push(p); next.regions.push(r); if (preset) { next.drumPresets ??= []; next.drumPresets.push(preset); } }); selectRegion(r);
-      if (drum) { setInstrumentFilter(''); setPrefs({ showInspector: true }); stop(); setModal('drum-presets'); setMessage('鼓组轨道已创建 · 主卷帘使用 36 底鼓 / 38 军鼓 / 42 闭镲 / 46 开镲；实际音高在映射中编辑'); }
+      if (drum) { setInstrumentFilter(''); setPrefs({ showInspector: true }); stop(); setDrumEditor({trackId:t.id}); setModal('drum-presets'); setMessage('鼓组轨道已创建 · 主卷帘使用 36 底鼓 / 38 军鼓 / 42 闭镲 / 46 开镲；实际音高在映射中编辑'); }
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
   }
   function trackControlState(value: Project, id: string, filter: string) {
     const current = value.tracks.find(item => item.id === id), visible = filterTracks(value.tracks, filter), index = visible.findIndex(item => item.id === id);
     const hidden = !!current && index < 0, issue = !current ? '请选择轨道。' : hidden ? '当前轨道被筛选隐藏，请先显示当前轨道。' : '';
-    const children=audioTrackChildren(value.tracks, id),affected=new Set([id,...children.map(t=>t.id)]);
+    const { children, affected, lockReason } = trackDeleteScope(value, id);
     const count = current ? value.regions.filter(r=>affected.has(r.trackId)).length+(value.audioClips??[]).filter(c=>affected.has(c.trackId)).length : 0;
     return { hidden, upIssue: issue || (index <= 0 ? '当前轨道已是第一条可见轨道。' : ''), downIssue: issue || (index === visible.length - 1 ? '当前轨道已是最后一条可见轨道。' : ''),
-      deleteIssue: issue || (current?.locked ? '当前轨道已锁定，请先解锁。' : ''), deleteDescription: current ? (current.audioGroup ? `删除分轨组“${current.name}”及其 ${children.length} 条子轨、${count} 个片段；可撤销恢复。` : `删除“${current.name}”及其 ${count} 个片段；可撤销恢复。`) : '请选择轨道。' };
+      deleteIssue: issue || lockReason, deleteDescription: current ? (current.audioGroup ? `删除分轨组“${current.name}”及其 ${children.length} 条子轨、${count} 个片段；可撤销恢复。` : `删除“${current.name}”及其 ${count} 个片段；可撤销恢复。`) : '请选择轨道。' };
   }
   function moveCurrentTrack(direction: -1 | 1) {
     const target = clipboardCommandTarget('轨道排序'); if (!target) return;
     try {
       const id = target.targetTrackId; if (!id) { setMessage('请选择轨道。'); return; }
+      const current = target.snapshot.tracks.find(t => t.id === id);
+      if (target.snapshot.arrangementTrackGroups?.length && current && canArrangeGroup(current)) {
+        if (target.filter) { setMessage('清除筛选后调整轨道顺序。'); return; }
+        const action = arrangementTrackStep(target.snapshot, id, direction);
+        if (!action) { setMessage('没有可移动的同级轨道。'); return; }
+        if (target.current()) commit('调整轨道顺序', project => { applyArrangementTrackAction(project, action); });
+        return;
+      }
       const visible = new Set(filterTracks(target.snapshot.tracks, target.filter).map(item => item.id));
       const inspected = inspectTrackMove(target.snapshot, id, direction, visible); if (!inspected.ok) { setMessage(inspected.reason); return; }
       if (!target.current()) return;
@@ -1138,44 +1879,22 @@ export function App() {
       if (projectRef.current !== target.snapshot) setMessage(`已${direction < 0 ? '上移' : '下移'}当前轨道。`);
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
   }
-  function selectionAfterTrackDelete(before: Project, after: Project, saved: EditorSelection, removedTrackId: string, filter: string): EditorSelection {
-    const rows = new Map(before.tracks.map((item, index) => [item.id, index])), origin = rows.get(removedTrackId) ?? 0;
-    const visible = new Set(filterTracks(after.tracks, filter).map(item => item.id));
-    const nearest = (ids: ReadonlySet<string>) => {
-      let best: Track | undefined, distance = Infinity, nextSide = false;
-      for (const item of after.tracks) if (ids.has(item.id)) {
-        const row = rows.get(item.id) ?? origin, delta = Math.abs(row - origin), next = row >= origin;
-        if (delta < distance || delta === distance && next && !nextSide) { best = item; distance = delta; nextSide = next; }
-      }
-      return best;
-    };
-    const regions = new Map(after.regions.map(item => [item.id, item])), ids = (saved.regionIds ?? (saved.regionId ? [saved.regionId] : [])).filter(id => regions.has(id));
-    let primary = ids.includes(saved.regionId ?? '') ? regions.get(saved.regionId!) : undefined;
-    if (ids.length) {
-      if (!primary) {
-        const groupTracks = new Set(ids.map(id => regions.get(id)!.trackId)), visibleGroup = new Set([...groupTracks].filter(id => visible.has(id)));
-        const chosen = nearest(visibleGroup.size ? visibleGroup : groupTracks);
-        primary = ids.map(id => regions.get(id)!).find(item => item.trackId === chosen?.id);
-      }
-      return normalizeEditorSelection(after, { trackId: primary?.trackId, regionId: primary?.id, regionIds: ids, noteIds: primary?.id === saved.regionId ? saved.noteIds : [], focus: saved.focus });
-    }
-    const chosen = nearest(visible.size ? visible : new Set(after.tracks.map(item => item.id))), first = after.regions.find(item => item.trackId === chosen?.id);
-    return normalizeEditorSelection(after, { trackId: chosen?.id, regionId: first?.id, regionIds: first ? [first.id] : [], noteIds: [], focus: saved.focus });
-  }
   function deleteCurrentTrack(explicitId?: string) {
-    const target = clipboardCommandTarget('删除轨道'); if (!target) return;
     try {
-      const id = explicitId ?? target.targetTrackId; if (!id) { setMessage('请选择轨道。'); return; }
-      const visible = new Set(filterTracks(target.snapshot.tracks, target.filter).map(item => item.id));
-      const inspected = inspectTrackDelete(target.snapshot, id, visible); if (!inspected.ok) { setMessage(inspected.reason); return; }
-      if (!target.current()) return;
-      const saved = selectionSnapshot(target.snapshot), name = target.snapshot.tracks.find(item => item.id === id)?.name;
-      commit('删除轨道', next => { deleteTrack(next, id, visible); });
-      if (projectRef.current === target.snapshot) return;
-      const afterSelection=selectionAfterTrackDelete(target.snapshot, projectRef.current, saved, id, target.filter);
-      restoreSelection(projectRef.current, afterSelection);
-      if(explicitId)requestAnimationFrame(()=>{const header=[...document.querySelectorAll<HTMLElement>('[data-testid="track-header"]')].find(n=>n.dataset.trackId===afterSelection.trackId);(header??document.querySelector<HTMLElement>('.arrangement'))?.focus();});
-      setMessage(`已删除轨道“${name}”，可撤销恢复。`);
+      const result = executeTrackDelete(() => clipboardCommandTarget('删除轨道'), explicitId, {
+        selectionSnapshot, restoreSelection,
+        commit(label, change) { commit(label, change); return projectRef.current; },
+      });
+      if (!result.ok) {
+        if (result.reason) setMessage(result.reason);
+        return;
+      }
+      if (explicitId) requestAnimationFrame(() => {
+        const header = [...document.querySelectorAll<HTMLElement>('[data-testid="track-header"]')]
+          .find(node => node.dataset.trackId === result.selection.trackId);
+        (header ?? document.querySelector<HTMLElement>('.arrangement'))?.focus();
+      });
+      setMessage(`已删除轨道“${result.name}”，可撤销恢复。`);
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
   }
   function createRegion(trackId: string, tick: number) {
@@ -1192,17 +1911,33 @@ export function App() {
     }
     if (focus === 'arrangement' && selectedAudioClipsRef.current.size) {
       if (!finishNumberDraft()) return;
-      try { const ids = new Set(selectedAudioClipsRef.current), visible = new Set(filterTracks(projectRef.current.tracks, instrumentFilterRef.current).map(t => t.id)); commit('删除音频片段', p => { deleteAudioClipGroup(p, ids, visible); }); selectAudioClips(new Set()); setMessage('已删除所选音频片段，可撤销恢复。'); }
-      catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
+      const snapshot=projectRef.current;
+      // Select All already scopes itself to editable lanes. A manually
+      // assembled or stale selection must never become a partial Delete.
+      const {visible}=arrangementTrackVisibility(snapshot,instrumentFilterRef.current);
+      const ids=new Set(selectedAudioClipsRef.current);
+      const inspection=inspectAudioClipSelection(snapshot,ids,visible);
+      if(!inspection.ok){setMessage(inspection.reason);return;}
+      try {
+        commit('删除音频片段', p=>{deleteAudioClipGroup(p,ids,visible);});
+        if(projectRef.current===snapshot)return;
+        selectAudioClips(new Set());setMessage('已删除所选音频片段，可撤销恢复。');
+      } catch(error) {setMessage(error instanceof Error?error.message:String(error));}
       return;
     }
     if (focus === 'piano') {
-      if (!canEditSelectedNotes(track, pattern, selectedNotes)) return;
-      if (editNotes('删除音符', notes => changeSelectedNotes(notes, selectedNotes, () => undefined))) setSelectedNotes(new Set());
+      if (!canEditSelectedNotes(multi ? rollTrack : track, multi ? rollPattern : pattern, selectedNotes)) return;
+      if (editNotes('删除音符', notes => changeSelectedNotes(notes, selectedNotes, () => undefined))) {
+        if (region && pattern && !multi) reportPianoEdit(pattern.id, region.id, { kind: 'delete', ids: selectedNotes });
+        setSelectedNotes(new Set());
+      }
     } else {
-      if (!regionGroupEditable()) return;
-      const previous = projectRef.current;
-      commit(selectedRegionsRef.current.size > 1 ? '删除所选片段' : '删除片段', p => { deleteRegionGroup(p, selectedRegionsRef.current); });
+      const previous=projectRef.current;
+      // Validate the original set, as the menu does. Filtering first would
+      // silently erase just the unlocked part of a mixed Shift selection.
+      const requested=new Set(selectedRegionsRef.current);
+      if(!requested.size||!regionGroupEditable(requested))return;
+      commit(requested.size>1?'删除所选片段':'删除片段',p=>{deleteRegionGroup(p,requested);});
       if (projectRef.current === previous) return;
       const ids = new Set<string>(); selectedRegionsRef.current = ids; setSelectedRegions(ids);
       setSelectedRegion(''); setSelectedNotes(new Set());
@@ -1212,17 +1947,24 @@ export function App() {
     const next = { ...exportOwner.current.context, ...patch, project: projectRef.current };
     syncExportOwner(exportOwner.current, next);
     setExportFormat(next.format); setNbsVersion(next.nbsVersion); setNbsTempoPreset(next.nbsTempoPreset); setNativeAudio(next.nativeAudio);
+    setNbsEchoLayers(!!next.nbsEchoLayers);
     setPrepared(undefined); setExportError(undefined);
   }
   function openExport() {
     if (!finishNumberDraft()) return;
+    if (exportOwner.current.context.nbsEchoLayers) changeExportOptions({ nbsEchoLayers: false });
     setPrepared(undefined); setExportError(undefined); setModal('export');
   }
   async function prepareExport(ticket: ExportTicket): Promise<PreparedExport> {
     const snapshot = ticket.context;
     let output: Pick<PreparedExport, 'name' | 'bytes' | 'diagnostics'>;
     if (snapshot.format === 'mid') { const result = exportMidi(snapshot.project); output = { name: `${snapshot.project.name}.mid`, ...result }; }
-    else if (snapshot.format === 'nbs') { const result = exportNbs(snapshot.project, snapshot.nbsVersion, snapshot.nbsTempoPreset); output = { name: `${snapshot.project.name}.nbs`, ...result }; }
+    else if (snapshot.format === 'nbs') {
+      const result = snapshot.nbsEchoLayers
+        ? exportNbs(snapshot.project, snapshot.nbsVersion, snapshot.nbsTempoPreset, { separateEchoLayers: true })
+        : exportNbs(snapshot.project, snapshot.nbsVersion, snapshot.nbsTempoPreset);
+      output = { name: `${snapshot.project.name}.nbs`, ...result };
+    }
     else if (snapshot.nativeAudio) {
       if (!window.desktop || !snapshot.library?.nativeLibrary) throw new Error('原生音频引擎不可用。请加载匹配游戏资源，或取消原生混音选项后使用 Web Audio 近似导出。');
       const result = await window.desktop.renderNative(await engine.nativeRequest(snapshot.project));
@@ -1280,8 +2022,26 @@ export function App() {
   const audioPeakAssets=useRef(project.assets);
   useEffect(()=>{let alive=true;if(audioPeakAssets.current!==project.assets){audioPeakAssets.current=project.assets;setAudioPeaks({});}void engine.loadTimelineAudio(project).then(()=>{if(alive)setAudioPeaks(Object.fromEntries((project.audioClips??[]).map(c=>[c.assetId,engine.audioClipPeaks(c.assetId)!]).filter(([,p])=>!!p)));}).catch(error=>{if(alive)setMessage(String(error));});return()=>{alive=false;};},[project.assets,project.audioClips]);
   useEffect(()=>window.desktop?.onAudioAssistProgress?.(p=>setAudioImport(old=>old?.id===p.id?{...old,message:p.message}:old)),[]);
+  function finishAudioTask(generation: number) {
+    if (generation !== audioImportGeneration.current) return;
+    audioTask.current = undefined;
+    setAudioImport(undefined);
+  }
+  function cancelAudioTask() {
+    const id = audioTask.current;
+    if (!id) return;
+    finishAudioTask(++audioImportGeneration.current);
+    void window.desktop?.cancelAudioAssist?.(id);
+  }
+  function resetAudioTools() {
+    cancelAudioTask();
+    setAudioDropOptions(undefined);
+    setAudioTarget(undefined);
+    setChordEditTarget(undefined);
+    setChordSelection(undefined);
+  }
   async function importArrangementAudio(files: (File | AudioAssistFileSelection)[], tick: number, trackId?: string, mode: 'tracks' | 'sequence' = 'tracks') {
-    if (audioImport || audioTask.current || !files.length) return;
+    if (audioTask.current || !files.length) return;
     if (files.some(file => !ARRANGEMENT_AUDIO_FORMATS.test(file.name))) { setMessage(`音频导入支持 ${ARRANGEMENT_AUDIO_FORMAT_LABEL}。`); return; }
     if (files.some(file => file.size < 44)) { setMessage('音频文件为空或已损坏。'); return; }
     const before = projectRef.current, target = before.tracks.find(item => item.id === trackId);
@@ -1294,7 +2054,8 @@ export function App() {
     try {
       for (const file of files) {
         const id = uid();
-        setAudioImport({ id, name: file.name, message: '正在导入完整音频…' });
+        audioTask.current = id;
+        setAudioImport({ id, name: file.name, message: '正在导入完整音频…', kind: 'import' });
         let input: { sourceHandle: string } | { bytes: Uint8Array };
         if ('handle' in file) input = { sourceHandle: file.handle };
         else {
@@ -1339,10 +2100,10 @@ export function App() {
       } else setMessage(`已导入完整音频 · 未找到可靠拍点 · 保持原位置与工程速度${results[0].workspace.tempoDetection === 'spectral' ? ' · 神经网络未就绪' : ''}`);
     } catch (error) {
       if (generation === audioImportGeneration.current) setMessage(`音频导入失败，工程未改动：${String(error)}`);
-    } finally { if (generation === audioImportGeneration.current) setAudioImport(undefined); }
+    } finally { finishAudioTask(generation); }
   }
   async function chooseArrangementAudio(trackId = selectedTrack) {
-    if (audioPickerOpen.current || audioImport || audioTask.current || modalRef.current || !finishNumberDraft()) return;
+    if (audioPickerOpen.current || audioTask.current || modalRef.current || !finishNumberDraft()) return;
     const choose = window.desktop?.chooseAudioAssistInput;
     if (!choose) { setMessage('音频文件选择器需要 NeoNBS 桌面版。'); return; }
     const before = projectRef.current, tick = positionRef.current;
@@ -1357,13 +2118,24 @@ export function App() {
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
     finally { audioPickerOpen.current = false; }
   }
-  function dropArrangementAudio(files:File[],tick:number,trackId?:string){if(files.length>1){setAudioDropOptions({files,tick,trackId});setModal('audio-import-options');return;}void importArrangementAudio(files,tick,trackId);}
+  function dropArrangementAudio(files:File[],tick:number,trackId?:string){if(files.length>1){setAudioDropOptions({files,tick,trackId,revision:session.revision});setModal('audio-import-options');return;}void importArrangementAudio(files,tick,trackId);}
+  function applyAudioDrop(mode: 'tracks' | 'sequence') {
+    if (!audioDropOptions) return;
+    const { files, tick, trackId, revision: baseRevision } = audioDropOptions;
+    setModal(null);
+    setAudioDropOptions(undefined);
+    if (session.revision !== baseRevision) { setMessage('工程已更改，请重新拖入音频。'); return; }
+    void importArrangementAudio(files, tick, mode === 'sequence' ? trackId : undefined, mode);
+  }
   async function dropFiles(files: File[], tick: number, trackId?: string) {
     if (!files.length || modalRef.current) return;
+    if (hubVisible.current && (files.length !== 1 || !/\.(mid|midi|nbs|nbsx|flp)$/i.test(files[0].name))) {
+      setHubError('请选择一个 NBSX、MIDI、NBS 或 FLP 工程文件。'); return;
+    }
     const audio = files.filter(file => ARRANGEMENT_AUDIO_FORMATS.test(file.name));
     if (audio.length === files.length) {
       if (files.length > 16) { setMessage('每次最多拖入 16 个音频文件。'); return; }
-      if (audioImport || audioTask.current) { setMessage('请等待当前音频任务完成，再拖入新文件。'); return; }
+      if (audioTask.current) { setMessage('请等待当前音频任务完成，再拖入新文件。'); return; }
       if (!finishNumberDraft()) return;
       const target = projectRef.current.tracks.find(track => track.id === trackId);
       dropArrangementAudio(files, tick, target?.kind === 'audio' ? target.id : undefined);
@@ -1377,7 +2149,25 @@ export function App() {
       if (native) await openBytes(native.name, native.bytes, native.path);
       else await openBytes(file.name, new Uint8Array(await file.arrayBuffer()));
     }
-    catch (error) { setMessage(`导入失败，当前工程保持不变：${String(error)}`); }
+    catch (error) { openFailure(`导入失败：${String(error)}`); }
+  }
+  function moveAudioClip(id: string, start: number, trackId: string) {
+    const previous = projectRef.current, source = previous.audioClips?.find(clip => clip.id === id);
+    if (!source || project !== previous) return;
+    stop();
+    commit('移动音频片段', p => {
+      const clip = p.audioClips?.find(item => item.id === id), target = p.tracks.find(item => item.id === trackId);
+      if (clip && target?.kind === 'audio' && !target.audioGroup && !target.locked && !p.tracks.find(t => t.id === clip.trackId)?.locked) {
+        clip.start = start; clip.trackId = trackId;
+      }
+    });
+    if (projectRef.current !== previous && source.trackId !== trackId) {
+      const moved = projectRef.current.audioClips?.find(clip => clip.id === id);
+      if (moved) {
+        clipPlacement.current = { project: projectRef.current, audioClips: [moved] };
+        setSelectedTrack(trackId);
+      }
+    }
   }
   function trimAudioClip(id: string, edge: AudioTrimEdge, tick: number) {
     const expected = project.audioClips?.find(clip => clip.id === id);
@@ -1413,7 +2203,6 @@ export function App() {
       setMessage(`已拆分 ${pairs.size} 个音频片段，已选择右半段。`);
     } catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
   }
-  function moveAudioClip(id:string,start:number,trackId:string){stop();commit('移动音频片段',p=>{const c=p.audioClips?.find(c=>c.id===id),t=p.tracks.find(t=>t.id===trackId);if(c&&t?.kind==='audio'&&!t.audioGroup&&!t.locked&&!p.tracks.find(t=>t.id===c.trackId)?.locked){c.start=start;c.trackId=trackId;}});}
   async function exportSelectedAudioRegions(anchor?: AudioClip) {
     if (exportingAudioRegions.current || modalRef.current) return;
     const exportRegions = window.desktop?.exportAudioRegions;
@@ -1448,7 +2237,7 @@ export function App() {
   }
   async function runClipTempo(clip: AudioClip, action: AudioTempoAction) {
     const before = projectRef.current;
-    if (audioImport || audioTask.current || modalRef.current) { setMessage('请等待当前音频任务结束。'); return; }
+    if (audioTask.current || modalRef.current) { setMessage('请等待当前音频任务结束。'); return; }
     if (action === 'halve-tempo' || action === 'double-tempo') {
       const estimate = clip.tempoAnalysis;
       if (!estimate) return;
@@ -1478,13 +2267,16 @@ export function App() {
     const asset = before.assets.find(item => item.id === clip.assetId);
     if (!start || !asset || !asset.audioFile && !asset.data) { setMessage('请先在桌面版定位音频素材。'); return; }
     const generation = ++audioImportGeneration.current, id = uid();
-    stop(); setAudioImport({ id, name: clip.name, message: '正在检测曲速与首拍…' });
+    stop();
+    audioTask.current = id;
+    setAudioImport({ id, name: clip.name, message: '正在检测曲速与首拍…', kind: 'tempo' });
     try {
       const result = await start({ id, name: clip.name, decodeOnly: true, detectTempo: true, separation: false,
         ...(asset.audioFile ? { sourceAsset: asset.audioFile } : { bytes: base64ToBytes(asset.data!) }),
         sourceRange: { offsetSeconds: clip.offsetSeconds, durationSeconds: clip.durationSeconds },
       });
-      if (generation !== audioImportGeneration.current || projectRef.current !== before) return;
+      if (generation !== audioImportGeneration.current) return;
+      if (projectRef.current !== before) { setMessage('曲速检测期间工程已更改，请重试。'); return; }
       const tempo = result.workspace.tempoAnalysis;
       if (!tempo) { setMessage(`没有找到可靠拍点；保留片段和工程速度。${result.workspace.tempoDetection === 'spectral' ? ' 神经网络未就绪。' : ''}`); return; }
       commit('检测片段曲速', p => {
@@ -1494,12 +2286,13 @@ export function App() {
     } catch (error) {
       if (generation === audioImportGeneration.current) setMessage(`检测曲速失败：${String(error)}`);
     } finally {
-      if (generation === audioImportGeneration.current) setAudioImport(undefined);
+      finishAudioTask(generation);
     }
   }
   async function audioClipAction(clip: AudioClip, action: 'split' | 'split-at-playhead' | 'export-wav' | 'mute' | 'delete' | 'relink' | RegionChordAction | AudioTempoAction, preset?: StemSplitterPreset) {
+    if (modalRef.current || !finishNumberDraft()) return;
     const current = projectRef.current.audioClips?.find(item => item.id === clip.id);
-    if (!current || !finishNumberDraft()) return;
+    if (!current) return;
     if (action === 'split-at-playhead') { splitAudioSelection(current); return; }
     if (action === 'export-wav') { await exportSelectedAudioRegions(current); return; }
     if (action === 'split' && selectedAudioClipsRef.current.has(clip.id) && selectedAudioClipsRef.current.size > 1) {
@@ -1536,12 +2329,14 @@ export function App() {
       });
       return;
     }
-    if (audioImport || audioTask.current) { setMessage('请等待当前音频任务结束。'); return; }
+    if (audioTask.current) { setMessage('请等待当前音频任务结束。'); return; }
+    audioAssistRevision.current = session.revision;
+    setAudioTaskMode(action === 'split' ? 'split' : 'chords');
     setAudioTarget({ clip: current, projectId: projectRef.current.id, mode: action === 'split' ? 'split' : 'chords', preset });
     setModal('audio-assist');
   }
   async function runRegionChords(clip: AudioClip, action: 'chords' | 'apply-chords' | 'read-chords' | 'drop-chords') {
-    if (audioImport || audioTask.current || modalRef.current) { setMessage('请等待当前音频任务结束。'); return; }
+    if (audioTask.current || modalRef.current) { setMessage('请等待当前音频任务结束。'); return; }
     const before = projectRef.current;
     const ids = selectedAudioClipsRef.current.has(clip.id) ? selectedAudioClipsRef.current : new Set([clip.id]);
     const selected = (before.audioClips ?? []).filter(item => ids.has(item.id)).sort((a, b) => a.start - b.start);
@@ -1553,7 +2348,7 @@ export function App() {
     const fromTrack = action === 'read-chords';
     const start = window.desktop?.startAudioAssist;
     const generation = ++audioImportGeneration.current;
-    const results = new Map<string, import('../core/audio-assist').AudioAssistResult>();
+    const results = new Map<string, AudioAssistResult>();
     try {
       for (const item of clips) {
         if (fromTrack || toTrack && regionChords(item)) continue;
@@ -1593,8 +2388,7 @@ export function App() {
     } catch (error) {
       if (generation === audioImportGeneration.current) setMessage(String(error));
     } finally {
-      audioTask.current = undefined;
-      if (generation === audioImportGeneration.current) setAudioImport(undefined);
+      finishAudioTask(generation);
     }
   }
   function midiChordAction(anchor: Region, action: RegionChordAction, explicitIds?: ReadonlySet<string>) {
@@ -1739,12 +2533,15 @@ export function App() {
     setInstrumentFilter('');
   }
   function openAudioAssist(mode: 'split' | 'chords' = 'chords', useSelection = true) {
-    if (!finishNumberDraft() || audioImport || audioTask.current) return;
+    if (modalRef.current || !finishNumberDraft()) return;
+    if (audioTask.current) { setMessage('请等待当前音频任务结束。'); return; }
     const clip = useSelection ? projectRef.current.audioClips?.find(item => item.id === primaryAudioClip) : undefined;
     if (clip) { void audioClipAction(clip, mode); return; }
     const midi = useSelection && mode === 'chords' && focus === 'arrangement' ? projectRef.current.regions.find(item => item.id === selectedRegion) : undefined;
     if (midi) { midiChordAction(midi, 'chords'); return; }
-    stop(); setAudioTaskMode(mode); setAudioTarget(undefined); setModal('audio-assist');
+    stop();
+    audioAssistRevision.current = session.revision;
+    setAudioTaskMode(mode); setAudioTarget(undefined); setModal('audio-assist');
   }
   function runStemPreset(preset: StemSplitterPreset) {
     if (focus !== 'arrangement' || modalRef.current) return;
@@ -1800,10 +2597,11 @@ export function App() {
   }
   const midiDown = useRef<(key: string, pitch: number, velocity: number) => void>(() => {}), midiUp = useRef<(key: string) => void>(() => {});
   midiDown.current = (key, pitch, velocity) => {
+    if (hubVisible.current) return;
     if (keysHeld.current.has(key) || !region || !pattern) return;
     const p = projectRef.current, target = p.regions.find(r => r.id === region.id);
     if (!target) return;
-    const press = beginRecordedPress(p, target, pitch, velocity, positionRef.current, engine.position(), recordingRef.current, preferences.snap, preferences.noteLength, editorDocumentKey);
+    const press = beginRecordedPress(p, target, pitch, velocity, positionRef.current, engine.position(), recordingRef.current && !multi?.primary.locked, preferences.snap, preferences.noteLength, editorDocumentKey);
     if (!press) return;
     keysHeld.current.set(key, press);
     setHasHeldRecording([...keysHeld.current.values()].some(item => item.capture));
@@ -1874,12 +2672,35 @@ export function App() {
   useEffect(() => { const blur = () => finishHeld.current(); window.addEventListener('blur', blur); return () => { window.removeEventListener('blur', blur); keysHeld.current.clear(); }; }, []);
   commands.current = {
     ...Object.fromEntries(STEM_SPLITTER_PRESET_IDS.map(preset => [`stem-preset-${preset}`, () => runStemPreset(preset)])),
+    'import-nbs-grid': () => void chooseNbsGrid(),
     'import-audio-region': () => void chooseArrangementAudio(),
     'export-audio-regions': () => void exportSelectedAudioRegions(),
-    play: () => void togglePlay(), new: newProject, open: () => void open(), save: () => void save(), 'save-as': () => void save(true), 'original-midi': () => void saveOriginalMidi(), undo, redo,
+    'command-palette': () => {setCommandExample('');setModal('commands');},
+    'search-track': () => {if(!recordingRef.current && finishNumberDraft())setModal('search-track');},
+    'edit-time-range': openRangeEdit,
+    'drum-steps': openDrumSteps,
+    'cycle-selection': ()=>setSelectionCycle(focus==='piano'?'notes':'clips','exact'),
+    'cycle-selection-bars': ()=>setSelectionCycle(focus==='piano'?'notes':'clips','bars'),
+    'note-shape': openNoteShape,
+    'audition-phrase': openPhraseAudition,
+    'select-cycle-notes': selectCycleNotes,
+    'note-filter': openNoteFilter,
+    'note-events': openNoteEvents,
+    'extract-voice': openVoiceExtract,
+    'unlink-source': ()=>openSourceEdit('unlink'),
+    'expand-loop': ()=>openSourceEdit('expand'),
+    'mute-notes': ()=>toggleNoteMute(),
+    'select-muted-regions': ()=>selectMutedRegions(),
+    'mute-regions': ()=>toggleRegionMute(),
+    'repeat-notes': openNoteRepeat,
+    'repeat-regions': openRegionRepeat,
+    'transpose-regions': openRegionTranspose,
+    'join-regions': openRegionJoin,
+    'project-hub': showProjectHub, 'open-demo': () => void newProject(true),
+    play: () => void togglePlay(), new: () => void newProject(), open: () => void open(), save: () => void save(), 'save-as': () => void save(true), 'original-midi': () => void saveOriginalMidi(), undo, redo,
     duplicate, 'split-region': splitSelectedRegions, 'add-track': addTrack, 'add-drum-track': addDrumTrack, 'track-up': () => moveCurrentTrack(-1), 'track-down': () => moveCurrentTrack(1), 'delete-track': deleteCurrentTrack, draw: () => setTool('draw'), select: () => setTool('select'), erase: () => setTool('erase'), mixer: () => setPrefs({ showMixer: !preferences.showMixer }),
     'piano-fit-all': () => { if (pattern) setPianoViewRequest(value => ({ id: (value?.id ?? 0) + 1, mode: 'all' })); },
-    'piano-fit-selection': () => { if (selected.length) setPianoViewRequest(value => ({ id: (value?.id ?? 0) + 1, mode: 'selection' })); },
+    'piano-fit-selection': () => { if (multi ? selectedNotes.size : selected.length) setPianoViewRequest(value => ({ id: (value?.id ?? 0) + 1, mode: 'selection' })); },
     diagnostics: () => { void window.desktop?.exportDiagnostics?.().then(result => { if (result.status === 'saved') setMessage(`已导出诊断包 · ${result.records ?? 0} 条记录 · 请检查后自行发送`); else if (result.status === 'failed') setMessage('诊断包未保存，请换一个位置重试。'); }).catch(() => setMessage('诊断包未保存，请换一个位置重试。')); },
     'logs-folder': () => { void window.desktop?.openLogsFolder?.().catch(() => setMessage('日志目录暂时不可用，仍可尝试导出诊断包。')); },
     export: () => openExport(), settings: () => setModal('settings'), timing: () => { if (playbackMode === 'native-compare') stop(); else finishHeld.current(); setModal('timing'); },
@@ -1888,7 +2709,7 @@ export function App() {
     copy: copySelection, paste: pasteSelection, cut: cutSelection, delete: deleteSelection,
     'select-all': selectAllInEditor,
     library: () => setPrefs({ showLibrary: !preferences.showLibrary }), inspector: () => setPrefs({ showInspector: !preferences.showInspector }),
-    help: () => setModal('help'), reference: () => void importReference(), 'audio-assist': () => openAudioAssist('chords', false), 'audio-split': () => openAudioAssist('split'), 'chord-track': () => setShowChordTrack(show => !show), stop: () => { stop(); seek(0); }, loop: toggleLoop, record: toggleRecord, metronome: () => setPrefs({ metronome: !preferences.metronome }),
+    help: () => setModal('help'), reference: () => void importReference(), 'audio-assist': () => openAudioAssist('chords', false), 'audio-split': () => openAudioAssist('split'), 'chord-track': () => setShowChordTrack(show => !show), stop: () => { stop(); seek(0); }, loop: toggleLoop, 'clear-cycle': clearCycle, record: toggleRecord, metronome: () => setPrefs({ metronome: !preferences.metronome }),
     'previous-bar': () => { const position = meterMap.at(playhead); seek(Math.max(0, playhead > position.barStart ? position.barStart : meterMap.barTick(position.bar - 1))); },
     'next-bar': () => seek(meterMap.at(playhead).barEnd),
     'recover-project': restoreRecovery, 'discard-recovery': () => void discardRecovery(),
@@ -1898,51 +2719,90 @@ export function App() {
     'nudge-beat-left': () => nudgeNoteSelection(-1, true), 'nudge-beat-right': () => nudgeNoteSelection(1, true),
     ...Object.fromEntries([['transpose-up', 1], ['transpose-down', -1], ['transpose-octave-up', 12], ['transpose-octave-down', -12]].map(([command, delta]) => [command, () => moveNoteSelection(0, Number(delta))])),
   };
+  const noCycleSelection=recording || !(focus==='piano' ? selectedNotes.size : selectedRegions.size || selectedAudioClips.size);
   const bindings = useMemo(() => inspectShortcuts(preferences.preset, preferences.shortcuts, shortcutPlatform).effective, [preferences.preset, preferences.shortcuts]);
   const openBytesRef = useRef(openBytes); openBytesRef.current = openBytes;
   const menus: StudioMenu[] = [
-    { label: '文件', items: [{ label: '新建工程', command: 'new', shortcut: 'Ctrl+N' }, { label: '打开 / 导入…', command: 'open', shortcut: 'Ctrl+O' }, { label: '导入音频文件…', command: 'import-audio-region', disabled: !window.desktop?.chooseAudioAssistInput }, { label: '保存工程', command: 'save', shortcut: 'Ctrl+S' }, { label: '另存为…', command: 'save-as', shortcut: 'Ctrl+Shift+S' }, { label: '另存原始 MIDI…', command: 'original-midi', disabled: !project.midi }, { label: '检查恢复副本…', command: 'recovery', disabled: !recovery }, { label: '音频分轨…', command: 'audio-split', separatorBefore: true }, { label: '和弦与速度分析…', command: 'audio-assist' }, { label: '导入参考音频…', command: 'reference' }, { label: '导出 NBS / MIDI / 音频…', command: 'export' }, { label: '导出所选音频片段为 WAV…', command: 'export-audio-regions', disabled: !selectedAudioClips.size || !window.desktop?.exportAudioRegions }] },
-    { label: '编辑', items: [{ label: '撤销', command: 'undo', shortcut: bindings.undo, disabled: !history.current.length }, { label: '重做', command: 'redo', shortcut: bindings.redo, disabled: !future.current.length }, { label: focus === 'arrangement' ? '复制片段' : '复制音符', command: 'copy', shortcut: 'Ctrl+C', separatorBefore: true, disabled: focus === 'arrangement' ? selectedAudioClips.size ? !!audioCopyIssue : !!regionCopyIssue : !canCopyNotes(focus, track, selected) }, { label: focus === 'arrangement' ? '剪切片段' : '剪切音符', command: 'cut', shortcut: 'Ctrl+X', disabled: focus === 'arrangement' ? selectedAudioClips.size ? !!audioSelectionIssue : !!regionGroupIssue : !canCutNotes(focus, track, selected) }, { label: focus === 'arrangement' ? '粘贴片段' : '粘贴音符', command: 'paste', shortcut: 'Ctrl+V', disabled: focus === 'arrangement' ? !canPasteRegionSelection : lastClipboardKind.current !== 'notes' || !canPasteNotes(track, pattern, clipboard.current?.notes ?? []) }, { label: '独立复制', command: 'duplicate', shortcut: bindings.duplicate, disabled: focus === 'piano' ? !canEditSelection : selectedAudioClips.size ? !!audioSelectionIssue : !!regionGroupIssue }, { label: '在播放头拆分片段', command: 'split-region', shortcut: bindings['split-region'], disabled: !!(selectedAudioClips.size ? audioSplitIssue : regionSplitIssue) }, { label: focus === 'arrangement' ? track?.kind === 'audio' ? '全选可见音频片段' : '全选可见音符片段' : '全选音符', command: 'select-all', shortcut: 'Ctrl+A', disabled: focus === 'arrangement' ? track?.kind === 'audio' ? !project.audioClips?.length : !visibleRegionIds.size : !pattern }, { label: '删除所选', command: 'delete', shortcut: 'Delete', disabled: selectedGlobalChord ? false : focus === 'piano' ? !canEditSelection : selectedAudioClips.size ? !!audioSelectionIssue : !!regionGroupIssue }, { label: '量化所选音符', command: 'quantize', shortcut: bindings.quantize, separatorBefore: true, disabled: !canEditSelection }] },
-    { label: '视图', items: [{ label: '音色库', command: 'library', checked: preferences.showLibrary }, { label: '检查器', command: 'inspector', checked: preferences.showInspector }, { label: '混音器', command: 'mixer', checked: preferences.showMixer, shortcut: bindings.mixer }, { label: '和弦轨', command: 'chord-track', checked: showChordTrack, shortcut: bindings['chord-track'] }, { label: '显示全部音符', command: 'piano-fit-all', separatorBefore: true, disabled: !pattern }, { label: '显示所选音符', command: 'piano-fit-selection', disabled: !selected.length }] },
-    { label: '轨道', items: [{ label: '添加轨道', command: 'add-track' }, { label: '添加鼓组轨道', command: 'add-drum-track' }, { label: '上移当前轨道', command: 'track-up', shortcut: bindings['track-up'], disabled: !!trackManagement.upIssue }, { label: '下移当前轨道', command: 'track-down', shortcut: bindings['track-down'], disabled: !!trackManagement.downIssue }, { label: '删除当前轨道', command: 'delete-track', shortcut: bindings['delete-track'], disabled: !!trackManagement.deleteIssue }] },
-    { label: '播放', items: [{ label: playing ? '暂停' : '播放', command: 'play', shortcut: bindings.play }, { label: '停止并回到起点', command: 'stop' }, { label: '上一小节', command: 'previous-bar', separatorBefore: true }, { label: '下一小节', command: 'next-bar' }, { label: '速度与拍号…', command: 'timing' }, { label: '循环播放工程', command: 'loop', checked: loop, separatorBefore: true }, { label: '节拍器', command: 'metronome', checked: preferences.metronome === true, shortcut: bindings.metronome }, { label: '录入 MIDI / 电脑键盘', command: 'record', checked: recording }] },
-    { label: '设置', command: 'settings' }, { label: '帮助', items: [{ label: '操作与工程提示', command: 'help' }, { label: '导出诊断包…', command: 'diagnostics', separatorBefore: true, disabled: !window.desktop?.exportDiagnostics }, { label: '打开日志文件夹', command: 'logs-folder', disabled: !window.desktop?.openLogsFolder }] },
+    { label: '文件', items: [{ label: '最近工程…', command: 'project-hub' }, { label: '新建工程', command: 'new', shortcut: 'Ctrl+N' }, { label: '打开 / 导入…', command: 'open', shortcut: 'Ctrl+O' }, { label: '按网格导入 NBS…', command: 'import-nbs-grid', disabled: recording }, { label: '导入音频文件…', command: 'import-audio-region', disabled: !window.desktop?.chooseAudioAssistInput }, { label: '保存工程', command: 'save', shortcut: 'Ctrl+S' }, { label: '另存为…', command: 'save-as', shortcut: 'Ctrl+Shift+S' }, { label: '另存原始 MIDI…', command: 'original-midi', disabled: !project.midi }, { label: '检查恢复副本…', command: 'recovery', disabled: !recovery }, { label: '音频分轨…', command: 'audio-split', separatorBefore: true }, { label: '和弦与速度分析…', command: 'audio-assist' }, { label: '导入参考音频…', command: 'reference' }, { label: '导出 NBS / MIDI / 音频…', command: 'export' }, { label: '导出所选音频片段为 WAV…', command: 'export-audio-regions', disabled: !selectedAudioClips.size || !window.desktop?.exportAudioRegions }] },
+    { label: '编辑', items: [{ label: '撤销', command: 'undo', shortcut: bindings.undo, disabled: !history.current.length }, { label: '重做', command: 'redo', shortcut: bindings.redo, disabled: !future.current.length }, { label: focus === 'arrangement' ? '复制片段' : '复制音符', command: 'copy', shortcut: 'Ctrl+C', separatorBefore: true, disabled: focus === 'arrangement' ? selectedAudioClips.size ? !!audioCopyIssue : !!regionCopyIssue : selectedRegions.size > 1 ? !canEditSelection : !canCopyNotes(focus, track, selected) }, { label: focus === 'arrangement' ? '剪切片段' : '剪切音符', command: 'cut', shortcut: 'Ctrl+X', disabled: focus === 'arrangement' ? selectedAudioClips.size ? !!audioSelectionIssue : !!regionGroupIssue : selectedRegions.size > 1 ? !canEditSelection : !canCutNotes(focus, track, selected) }, { label: focus === 'arrangement' ? '粘贴片段' : '粘贴音符', command: 'paste', shortcut: 'Ctrl+V', disabled: focus === 'arrangement' ? !canPasteRegionSelection : lastClipboardKind.current !== 'notes' || !canPasteNotes(track, pattern, clipboard.current?.notes ?? []) }, { label: '独立复制', command: 'duplicate', shortcut: bindings.duplicate, disabled: focus === 'piano' ? !canEditSelection : selectedAudioClips.size ? !!audioSelectionIssue : !!regionGroupIssue }, ...(focus==='arrangement' ? [
+      { label: '片段统一移调…', command: 'transpose-regions', shortcut: bindings['transpose-regions'], disabled: !selectedRegions.size || !!selectedAudioClips.size || recording },
+      { label: '选中可见的静音 MIDI 片段', command: 'select-muted-regions', shortcut: bindings['select-muted-regions'], disabled: recording },
+      { label: selectedRegionGeometry.length && selectedRegionGeometry.every(r=>r.muted) ? '取消所选片段静音' : '静音所选片段', command: 'mute-regions', shortcut: bindings['mute-regions'], disabled: !selectedRegions.size || !!selectedAudioClips.size || recording },
+      { label: '多次重复片段…', command: 'repeat-regions', shortcut: bindings['repeat-regions'], disabled: !selectedRegions.size || !!selectedAudioClips.size || recording },
+      { label: '按轨合并片段…', command: 'join-regions', shortcut: bindings['join-regions'], disabled: selectedRegions.size<2 || !!selectedAudioClips.size || recording },
+      { label: '原位解除共享…', command: 'unlink-source', shortcut: bindings['unlink-source'], disabled: !selectedRegions.size || !!selectedAudioClips.size || recording },
+      { label: '展开片段循环…', command: 'expand-loop', shortcut: bindings['expand-loop'], disabled: !selectedRegions.size || !!selectedAudioClips.size || recording },
+    ] : []), { label: '在播放头拆分片段', command: 'split-region', shortcut: bindings['split-region'], disabled: !!(selectedAudioClips.size ? audioSplitIssue : regionSplitIssue) }, { label: focus === 'arrangement' ? track?.kind === 'audio' ? '全选可见音频片段' : '全选可见音符片段' : '全选音符', command: 'select-all', shortcut: 'Ctrl+A', disabled: focus === 'arrangement' ? track?.kind === 'audio' ? !project.audioClips?.some(clip=>arrangementVisibility.editable.has(clip.trackId)) : !visibleRegionIds.size : !pattern }, { label: '删除所选', command: 'delete', shortcut: 'Delete', disabled: selectedGlobalChord ? false : focus === 'piano' ? !canEditSelection : selectedAudioClips.size ? !!audioSelectionIssue : !!regionGroupIssue }, { label: '编排循环区段…', command: 'edit-time-range', shortcut: bindings['edit-time-range'], separatorBefore: true, disabled: recording }, { label: '量化所选音符', command: 'quantize', shortcut: bindings.quantize, separatorBefore: true, disabled: !canEditSelection }, { label: '多次重复音符…', command: 'repeat-notes', shortcut: bindings['repeat-notes'], disabled: !canEditSelection || recording },
+    { label: '按条件选择音符…', command: 'note-filter', shortcut: bindings['note-filter'], disabled: focus !== 'piano' || !pattern || recording },
+      ...(focus==='piano' && cycleRange ? [{ label: '选中循环区内起音', command: 'select-cycle-notes', shortcut: bindings['select-cycle-notes'], disabled: !pattern || recording }] : []),
+      ...(focus==='piano' ? [{ label: '切换所选音符静音', command: 'mute-notes', shortcut: bindings['mute-notes'], disabled: !canEditSelection || recording }] : []),
+      ...(focus==='piano' ? [{ label: '所选音符统一移调…', command: 'transpose-regions', shortcut: bindings['transpose-regions'], disabled: !canEditSelection || !!selectedAudioClips.size || recording }] : []),
+      { label: '所选音符分轨…', command: 'extract-voice', shortcut: bindings['extract-voice'], disabled: !canEditSelection || recording }, { label: '音符整形…', command: 'note-shape', shortcut: bindings['note-shape'], disabled: !canEditSelection || recording }] },
+    { label: '视图', items: [{ label: '命令面板…', command: 'command-palette', shortcut: bindings['command-palette'] }, { label: '音色库', command: 'library', checked: preferences.showLibrary }, { label: '检查器', command: 'inspector', checked: preferences.showInspector }, { label: '混音器', command: 'mixer', checked: preferences.showMixer, shortcut: bindings.mixer }, { label: '和弦轨', command: 'chord-track', checked: showChordTrack, shortcut: bindings['chord-track'] }, { label: '音符事件表…', command: 'note-events', shortcut: bindings['note-events'], separatorBefore: true, disabled: focus !== 'piano' || !pattern || recording }, { label: '显示全部音符', command: 'piano-fit-all', disabled: !pattern }, { label: '显示所选音符', command: 'piano-fit-selection', disabled: multi ? !selectedNotes.size : !selected.length }] },
+    { label: '轨道', items: [{ label: '添加轨道', command: 'add-track' }, { label: '添加鼓组轨道', command: 'add-drum-track' }, { label: '鼓组步进…', command: 'drum-steps', shortcut: bindings['drum-steps'], disabled: recording }, { label: '上移当前轨道', command: 'track-up', shortcut: bindings['track-up'], disabled: !!trackManagement.upIssue }, { label: '下移当前轨道', command: 'track-down', shortcut: bindings['track-down'], disabled: !!trackManagement.downIssue }, { label: '删除当前轨道', command: 'delete-track', shortcut: bindings['delete-track'], disabled: !!trackManagement.deleteIssue }, { label: '搜索并选择轨道…', command: 'search-track', shortcut: bindings['search-track'], separatorBefore: true, disabled: recording }] },
+    { label: '播放', items: [{ label: playing ? '暂停' : '播放', command: 'play', shortcut: bindings.play }, { label: '停止并回到起点', command: 'stop' }, { label: '上一小节', command: 'previous-bar', separatorBefore: true }, { label: '下一小节', command: 'next-bar' }, { label: '速度与拍号…', command: 'timing' }, { label: '循环播放工程', command: 'loop', checked: loop, separatorBefore: true },
+      { label: '试听所选乐句…', command: 'audition-phrase', shortcut: bindings['audition-phrase'],
+        disabled: noCycleSelection || (focus!=='piano' && !!selectedAudioClips.size) },
+      { label: focus==='piano' ? '按所选音符循环' : '按所选片段循环', command: 'cycle-selection', shortcut: bindings['cycle-selection'], disabled: noCycleSelection },
+      { label: '按所在小节循环', command: 'cycle-selection-bars', shortcut: bindings['cycle-selection-bars'], disabled: noCycleSelection },
+      { label: '清除循环范围', command: 'clear-cycle', disabled: !cycleRange }, { label: '节拍器', command: 'metronome', checked: preferences.metronome === true, shortcut: bindings.metronome }, { label: '录入 MIDI / 电脑键盘', command: 'record', checked: recording }] },
+    { label: '设置', command: 'settings' }, { label: '帮助', items: [{ label: '打开示例工程 · 欢乐颂', command: 'open-demo' }, { label: '操作与工程提示', command: 'help' }, { label: '导出诊断包…', command: 'diagnostics', separatorBefore: true, disabled: !window.desktop?.exportDiagnostics }, { label: '打开日志文件夹', command: 'logs-folder', disabled: !window.desktop?.openLogsFolder }] },
   ];
   for (const menu of menus) for (const item of menu.items ?? []) if (item.shortcut) item.shortcut = displayShortcut(item.shortcut, shortcutPlatform);
-  const arrangementMenus: StudioMenu[] = [{
-    label: '功能',
-    items: [{
-      label: '大分轨拆分器…',
-      command: 'audio-split',
-      disabled: !window.desktop?.startAudioAssist || selectedAudioClips.size !== 1 || !!audioSelectionIssue || !!audioImport,
-    }],
-  }];
+  const keyboardActions = useRef({ resolveProjectReplacement, cancelFlpImport, closeNbsGrid, deleteCurrentTrack });
+  keyboardActions.current = { resolveProjectReplacement, cancelFlpImport, closeNbsGrid, deleteCurrentTrack };
   useEffect(() => {
     const onSpaceDown = (event: KeyboardEvent) => {
-      if (modal === 'audio-assist') return;
+      if (isShortcutInput(event.target)) return;
+      if (event.composedPath?.().some(node => node instanceof Element && node.matches('.agent-activity-panel, .agent-indicator'))) return;
+      if (showHub) return;
       if (modal === 'unsaved' || modal === 'sample-replace') { if (isTransportSpace(event)) { event.preventDefault(); event.stopPropagation(); } return; }
-      if (!isTransportSpace(event)) return;
+      if (modal || !isTransportSpace(event)) return;
       event.preventDefault(); event.stopPropagation();
       if (!event.repeat) commands.current.play?.();
     };
     const onSpaceUp = (event: KeyboardEvent) => {
-      if (modal === 'audio-assist') return;
+      if (isShortcutInput(event.target)) return;
+      if (event.composedPath?.().some(node => node instanceof Element && node.matches('.agent-activity-panel, .agent-indicator'))) return;
+      if (showHub) return;
       if (modal === 'unsaved' || modal === 'sample-replace') { if (isTransportSpace(event)) { event.preventDefault(); event.stopPropagation(); } return; }
-      if (!isTransportSpace(event)) return;
+      if (modal || !isTransportSpace(event)) return;
       event.preventDefault(); event.stopPropagation();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.getModifierState('AltGraph')) return;
-      if (event.key === 'Escape') { if (modal) event.preventDefault(); if (modal === 'unsaved') { void resolveProjectReplacement('cancel'); return; } if (modal === 'flp-import') cancelFlpImport(); else setModal(null); return; }
+      if (event.key === 'Escape') { if (modal) event.preventDefault(); if (modal === 'unsaved') { void keyboardActions.current.resolveProjectReplacement('cancel'); return; } if (modal === 'flp-import') keyboardActions.current.cancelFlpImport(); else if (modal==='nbs-grid') keyboardActions.current.closeNbsGrid(); else setModal(null); return; }
       if (isShortcutInput(event.target)) return;
       if (modal) return;
+      if (showHub) {
+        const command = commandForShortcut(shortcutForEvent(event, shortcutPlatform), bindings, shortcutPlatform);
+        if (command === 'open' || command === 'new') { event.preventDefault(); if (!event.repeat) commands.current[command]?.(); }
+        return;
+      }
       const target = event.target as Element | null;
       if (target?.closest?.('button,a[href],[role="button"],[role^="menuitem"],[role="slider"],[role="scrollbar"]') && [' ', 'Space', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) return;
       const key = event.key.toUpperCase(), chord = shortcutForEvent(event, shortcutPlatform);
       const playingKey = 'ZSXDCVGBHNJM'.indexOf(key);
       if ((keyboardEnabled || recording) && playingKey >= 0 && !event.ctrlKey && !event.metaKey && !event.altKey) { event.preventDefault(); if (!event.repeat) midiDown.current(`keyboard:${playingKey}`, 60 + playingKey, .8); return; }
       const command = commandForShortcut(chord, bindings, shortcutPlatform);
-      if(command==='delete-track'){const header=target?.closest<HTMLElement>('[data-testid="track-header"]');if(!header||target!==header&&!target?.classList.contains('track-name-button'))return;event.preventDefault();if(!event.repeat)deleteCurrentTrack(header.dataset.trackId);return;}
+      if (!command && event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
+        const tab = studioRoot.current?.querySelector<HTMLButtonElement>('.workspace-view-bar [aria-keyshortcuts]');
+        if (tab && selectedRegionsRef.current.size) { event.preventDefault(); if (!event.repeat) tab.click(); }
+        return;
+      }
+      if ((command==='delete'||command==='delete-track')&&target?.closest?.('[data-folder-row]')) {
+        event.preventDefault();return;
+      }
+      if(command==='delete'||command==='delete-track'){
+        const header=target?.closest<HTMLElement>('[data-testid="track-header"]');
+        if(header){
+          event.preventDefault();
+          if(command==='delete-track'&&!event.repeat&&header.dataset.trackKeyboardDelete==='true'&&
+            (target===header||target?.classList.contains('track-name-button')))keyboardActions.current.deleteCurrentTrack(header.dataset.trackId);
+          return;
+        }
+        if(command==='delete-track')return;
+      }
       if (command) { event.preventDefault(); if (!event.repeat || command === 'delete' || command.startsWith('transpose-') || command.startsWith('nudge-')) commands.current[command]?.(); }
     };
     const onKeyUp = (event: KeyboardEvent) => { const index = 'ZSXDCVGBHNJM'.indexOf(event.key.toUpperCase()); if (index >= 0) midiUp.current(`keyboard:${index}`); };
@@ -1952,8 +2812,11 @@ export function App() {
       window.removeEventListener('keydown', onSpaceDown, true); window.removeEventListener('keyup', onSpaceUp, true);
       window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp);
     };
-  });
-  useEffect(() => { const timer = setInterval(() => { const levels = engine.meterLevels(); if (!engine.playing) signalLogged.current = false; else if (!signalLogged.current && levels.master > 0) { signalLogged.current = true; recordDiagnostic({ level: 'info', event: 'audio.output.signal', fields: { peak: +levels.master.toFixed(5), signalTracks: Object.values(levels.tracks).filter(value => value > 0).length } }); } setMeters(previous => Object.keys(previous).length === Object.keys(levels.tracks).length && Object.keys(levels.tracks).every(key => Math.abs((previous[key] ?? 0) - levels.tracks[key]) < .003) ? previous : levels.tracks); setMasterMeter(previous => Math.abs(previous - levels.master) < .003 ? previous : levels.master); }, 100); return () => clearInterval(timer); }, [engine]);
+  }, [bindings, shortcutPlatform, modal, showHub, keyboardEnabled, recording, setModal]);
+  useEffect(() => { const timer = setInterval(() => { const levels = engine.meterLevels(); if (!engine.playing) signalLogged.current = false; else if (!signalLogged.current && levels.master > 0) { signalLogged.current = true; recordDiagnostic({ level: 'info', event: 'audio.output.signal', fields: { peak: +levels.master.toFixed(5), signalTracks: Object.values(levels.tracks).filter(value => value > 0).length } }); } setMeters(previous => Object.keys(previous).length === Object.keys(levels.tracks).length && Object.keys(levels.tracks).every(key => Math.abs((previous[key] ?? 0) - levels.tracks[key]) < .003) ? previous : levels.tracks); setStereoMeters(previous => {
+      const next = levels.stereo ?? [0,0];
+      return previous[0] === next[0] && previous[1] === next[1] ? previous : next;
+    }); setMasterMeter(previous => Math.abs(previous - levels.master) < .003 ? previous : levels.master); }, 100); return () => clearInterval(timer); }, [engine]);
   const loadedProjectSamples = useRef<{ projectId: string; samples: { id: string; data?: string }[] } | undefined>(undefined);
   useEffect(() => {
     const samples = project.instruments.map(instrument => ({ id: instrument.id, data: project.assets.find(asset => asset.id === instrument.assetId)?.data }));
@@ -1985,6 +2848,7 @@ export function App() {
   useEffect(() => { void window.desktop?.notifyDirty(unsaved); }, [unsaved]);
   useEffect(() => {
     engine.onPosition = tick => { positionRef.current = tick; setPlayhead(tick); }; engine.onEnded = () => { finishHeld.current(); setPlaying(false); };
+    engine.onPlaybackError = message => setMessage(message);
     engine.onContextState = contextState => recordDiagnostic({ level: 'info', event: 'audio.context', fields: { contextState } });
     let canceled = false;
     void ensurePreviewSamples().catch(error => { if (!canceled) setMessage(`默认音色加载失败：${String(error)}`); });
@@ -1995,6 +2859,7 @@ export function App() {
     const off = window.desktop?.onMenu(command => {
       const editing = isShortcutInput(document.activeElement);
       if (editing && textEditingCommands.has(command)) { document.execCommand(command === 'select-all' ? 'selectAll' : command); return; }
+      if (hubVisible.current && !['new', 'open', 'project-hub', 'save-close', 'save-quit', 'recover-project', 'discard-recovery'].includes(command)) return;
       const activeModal = modalRef.current;
       const recoveryAction = activeModal === 'recovery' && (command === 'recover-project' || command === 'discard-recovery');
       if (activeModal && command !== 'save-close' && command !== 'save-quit' && !recoveryAction) return;
@@ -2002,9 +2867,9 @@ export function App() {
       commands.current[command]?.();
     });
     const offOpen = window.desktop?.onOpenFile(file => { void openBytesRef.current(file.name, file.bytes, file.path); });
-    const offDiagnostics = window.desktop?.onDiagnosticRequest?.((requestId) => recordDiagnostic({ level: 'info', event: 'audio.snapshot', fields: audioDiagnosticSnapshot(projectRef.current, engine, playbackModeRef.current) }, requestId));
+    const offDiagnostics = window.desktop?.onDiagnosticRequest?.(requestId => recordDiagnostic({ level: 'info', event: 'audio.snapshot', fields: audioDiagnosticSnapshot(projectRef.current, engine, playbackModeRef.current) }, requestId));
     void window.desktop?.rendererReady();
-    return () => { canceled = true; engine.onContextState = undefined; engine.stop(); off?.(); offOpen?.(); offDiagnostics?.(); };
+    return () => { canceled = true; engine.onContextState = undefined; engine.onPlaybackError = undefined; engine.stop(); off?.(); offOpen?.(); offDiagnostics?.(); };
   }, []);
   useEffect(() => {
     const timer = setInterval(() => {
@@ -2014,7 +2879,7 @@ export function App() {
     }, 30000); return () => clearInterval(timer);
   }, [dirty, hasHeldRecording, editorDocumentKey]);
   useEffect(() => { const protect = (e: BeforeUnloadEvent) => { if (unsaved) { e.preventDefault(); e.returnValue = ''; } }; window.addEventListener('beforeunload', protect); return () => window.removeEventListener('beforeunload', protect); }, [unsaved]);
-  useEffect(() => { document.title = `${unsaved ? '● ' : ''}${project.name} — ${APP_NAME}`; }, [project.name, unsaved]);
+  useEffect(() => { document.title = showHub ? `工程 — ${APP_NAME}` : `${unsaved ? '● ' : ''}${project.name} — ${APP_NAME}`; }, [project.name, unsaved, showHub]);
   const exportGeneration = exportOwner.current.generation;
   useEffect(() => { if (prepared && !isCurrentExport(exportOwner.current, prepared)) setPrepared(undefined); }, [prepared, exportGeneration]);
   const rootChoice = roots.find(r => r.root === resourceRoot);
@@ -2032,169 +2897,244 @@ export function App() {
   const removeReference = () => { if (playbackMode === 'native-compare') stop(); else finishHeld.current(); commit('移除参考音频', p => { p.reference = undefined; }); };
 
 
-  return <div className="studio" ref={studioRoot} data-document-key={editorDocumentKey} data-project-id={project.id} data-appearance={appearance} data-number-draft-pending={hasNumberDraft} onPointerDownCapture={clearGlobalChordOutside} onFocusCapture={clearGlobalChordOutside} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void dropFiles(Array.from(e.dataTransfer.files), positionRef.current); }}>
-    {appearance === 'liquid-glass' && <Suspense fallback={null}><internalAppearance.Theme enabled root={studioRoot} quality={preferences.glassQuality} /></Suspense>}
-    {appearance === 'native-glass' && <Suspense fallback={null}><internalAppearance.NativeTheme root={studioRoot} onUnavailable={nativeGlassUnavailable} /></Suspense>}
+  const activity = useAgentActivity(session, studioRoot, (entry, point) => {
+    const value = session.project;
+    const regionId = point?.regionId ?? entry.regionId ?? entry.regions?.find(r => r.after)?.after?.id;
+    const region = value.regions.find(r => regionId ? r.id === regionId : r.patternId === entry.patternId);
+    const trackId = region?.trackId ?? point?.trackId ?? entry.trackId;
+    if (!trackId || !value.tracks.some(t => t.id === trackId)) return;
+    const noteIds = point ? [point.id] : (entry.changes ?? []).flatMap(change =>
+      change.after && change.patternId === region?.patternId ? [change.after.id] : []);
+    setInstrumentFilter('');
+    restoreSelection(value, { trackId, regionId: region?.id, noteIds, focus: region ? 'piano' : 'arrangement' });
+    if (noteIds.length) setPianoViewRequest(v => ({id: (v?.id ?? 0) + 1, mode: 'selection'}));
+    requestAnimationFrame(() => {
+      if (session.project !== value) return;
+      const selector = region ? '[data-region-id="' + CSS.escape(region.id) + '"]' : '[data-track-id="' + CSS.escape(trackId) + '"]';
+      studioRoot.current?.querySelector(selector)?.scrollIntoView({block:'nearest', inline:'nearest'});
+    });
+  }, setMessage);
+  const agent = useAgentControl(session,{
+    onActivity: activity.record,
+    selection:selectionSnapshot,busy:()=>modalRef.current==='recovery'
+      || (modalRef.current !== null && projectEditModals.has(modalRef.current))
+      || !!numberDrafts.current.size||[...keysHeld.current.values()].some(k=>k.capture)||!!replacementPrompt.current,
+    select:(s,reveal)=>{restoreSelection(session.project,s);if(reveal){
+      setInstrumentFilter('');const id=s.regionId??s.audioClipId??s.trackId;
+      if(id)requestAnimationFrame(()=>studioRoot.current?.querySelector('[data-'+(s.regionId?'region':s.audioClipId?'clip':'track')+'-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'nearest',inline:'center'}));
+      if(s.noteIds.length)setPianoViewRequest({id:Date.now(),mode:'selection'});
+    }},
+    onEdit:e=>{setShowHub(false);setHasWorkspace(true);numberEditOwner.current={project:session.project,generation:numberEditOwner.current.generation+1};
+      restoreSelection(session.project,session.selection);setDirty(session.project!==savedSnapshot.current);setMessage(e.label);},
+    engine,prepare:ensurePreviewSamples,playbackGeneration:()=>stopEpoch.current,play:async()=>{if(!engine.playing){await togglePlay();if(!engine.playing)throw Error('无法开始播放，请检查监听音源');}},stop,seek,filePath,forSave:projectForSave,
+    saved:(snapshot,path)=>{savedSnapshot.current=snapshot;setFilePath(path);setDirty(snapshot!==session.project);
+      if(snapshot===session.project)void window.desktop?.clearRecovery(snapshot.id).catch(e=>setMessage(String(e)));},message:setMessage
+  });
+  return <div className="studio workstation" ref={studioRoot} data-revision={revision} data-document-key={editorDocumentKey} data-project-id={project.id} data-appearance={preferences.appearance} data-number-draft-pending={hasNumberDraft} onKeyDownCapture={handlePickerKeyCapture} onPointerDownCapture={clearGlobalChordOutside} onFocusCapture={clearGlobalChordOutside} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void dropFiles(Array.from(e.dataTransfer.files), positionRef.current); }}>
+    <LiquidGlassTheme enabled={preferences.appearance === 'liquid-glass'} root={studioRoot} quality={preferences.glassQuality} />
+    <input ref={nbsFileInput} type="file" hidden accept=".nbs" onChange={e=>{
+      const file=e.target.files?.[0]; if(file) void chooseNbsGrid(file); e.target.value='';
+    }}/>
     <input ref={fileInput} type="file" hidden accept=".nbsx,.nbs,.mid,.midi,.flp" onChange={e => { const file = e.target.files?.[0]; if (file) void file.arrayBuffer().then(bytes => openBytes(file.name, new Uint8Array(bytes))); e.target.value = ''; }} />
     <input ref={referenceInput} type="file" hidden accept="audio/*" onChange={e => { const file = e.target.files?.[0]; if (file) void file.arrayBuffer().then(bytes => importReference({ name: file.name, bytes: new Uint8Array(bytes) })); e.target.value = ''; }} />
-    <div className="menu-bar">
-      <div className="brand"><span className="brand-mark"><PianoKeys size={15} weight="fill" /></span><b>{APP_NAME}</b><small>{APP_VERSION}</small></div>
-      <MenuBar menus={menus} onCommand={command => commands.current[command]?.()} />
-      <span className="edition-badge">MINECRAFT · JAVA EDITION</span>
-    </div>
-    <header className="control-bar" data-glass-surface="chrome">
-      <div className="project-controls">
-        <div className="project-title">
-          <span className="project-dot" data-unsaved={unsaved} aria-hidden="true" />
-          <CommitTextInput aria-label="工程名称" value={project.name} contextKey={`${editorDocumentKey}:${project.id}:name`} onPendingChange={pending => setNumberPending('project-name', pending)} onCommit={value => commit('重命名工程', p => { p.name = value; })} />
-          <span className="project-extension">NBSX</span>
-        </div>
-        <div className="file-controls">
-          <div className="panel-controls" role="group" aria-label="工作区面板">
-            <IconButton label="显示音色库" active={preferences.showLibrary} onClick={() => commands.current.library()}><Books size={16} /></IconButton>
-            <IconButton label="显示检查器" active={preferences.showInspector} onClick={() => commands.current.inspector()}><SidebarSimple size={16} /></IconButton>
-            <IconButton label="混音器" active={preferences.showMixer} onClick={() => commands.current.mixer()}><SlidersHorizontal size={16} /></IconButton>
-          </div>
-          <span className="control-divider" aria-hidden="true" />
-          <IconButton label="打开 / 导入 MIDI、NBS 或 FLP" onClick={() => void open()}><FolderOpen size={16} /></IconButton>
-          <IconButton label="保存工程" onClick={() => void save()}><FloppyDisk size={16} /></IconButton>
-          <span className="control-divider" aria-hidden="true" />
-          <IconButton label="撤销" onClick={undo} disabled={!history.current.length}><ArrowCounterClockwise size={15} /></IconButton>
-          <IconButton label="重做" onClick={redo} disabled={!future.current.length}><ArrowClockwise size={15} /></IconButton>
-          <span className="file-hint">{hasNumberDraft ? '属性输入待确认' : dirty ? '有未保存的修改' : '工程已就绪'}</span>
-        </div>
+    {showHub && <ProjectHub current={hasWorkspace ? project.name : undefined} error={hubError} onResume={() => setShowHub(false)}
+      onNew={() => newProject()} onCommunity={() => setModal('community')} onBrowse={open} onOpen={async path => {
+        setHubError('');
+        const file = await window.desktop!.recentProjects!.open(path);
+        await openBytes(file.name, file.bytes, file.path);
+      }} />}
+    <div className="editor-content" hidden={showHub}>
+    <div className="studio-topbar">
+    <div className="menu-bar"><div className="brand"><PianoKeys size={17} weight="fill" /><span>{APP_NAME}</span><span className="name-divider" aria-hidden="true">/</span><div className="project-title"><CommitTextInput aria-label="工程名称" value={project.name} contextKey={`${editorDocumentKey}:${project.id}:name`} onPendingChange={pending => setNumberPending('project-name', pending)} onCommit={value => !!runEditCommand('project.setMeta',{name:value},'重命名工程')} />{unsaved && <i aria-label={hasNumberDraft ? "属性输入待确认" : "未保存"} title={hasNumberDraft ? "属性输入待确认" : "未保存"}>•</i>}</div></div><MenuBar menus={menus} onCommand={command => commands.current[command]?.()} /><div className="utility-tools"><button type="button" className="preset-label" aria-label="操作预设" title={preferences.preset.toUpperCase() + ' 操作预设'} onClick={() => { setSettingsTab('keys'); setModal('settings'); }}><Keyboard size={16}/></button><button className="quiet-button" data-testid="open-audio-assist" title="音频辅助扒谱" aria-label="音频辅助扒谱" onClick={() => openAudioAssist('chords')}><Waveform size={16} /></button><button className="quiet-button" data-testid="open-audio-split" aria-label="音频分轨" title="音频分轨" onClick={() => openAudioAssist('split')}><Stack size={16} /></button><button className="quiet-button" aria-label="参考音频" title="参考音频" onClick={() => void importReference()}><MusicNotes size={16} /></button><IconButton label="设置" onClick={() => setModal('settings')}><GearSix size={16} /></IconButton></div></div>
+    <header className="control-bar">
+      <div className="toolbar edit-tools"><div className="toolbar-group"><IconButton label="显示音色库" active={preferences.showLibrary} onClick={() => setPrefs({ showLibrary: !preferences.showLibrary })}><List size={16} /></IconButton><IconButton label="显示检查器" active={preferences.showInspector} onClick={() => setPrefs({ showInspector: !preferences.showInspector })}><SlidersHorizontal size={16} /></IconButton></div><span className="toolbar-divider" /><div className="toolbar-group tool-select"><IconButton label="绘制音符" active={tool === 'draw'} onClick={() => setTool('draw')}><PencilSimple size={16} /></IconButton><IconButton label="选择音符" active={tool === 'select'} onClick={() => setTool('select')}><Cursor size={16} /></IconButton><IconButton label="擦除音符" active={tool === 'erase'} onClick={() => setTool('erase')}><Eraser size={16} /></IconButton></div><span className="toolbar-divider" /><label className="inline-select" title="网格吸附"><select aria-label="网格吸附" value={preferences.snap} onChange={e => setPrefs({ snap: +e.target.value })}><option value="0">自由</option>{[4, 8, 16, 32, 64].map(n => <option key={n} value={n}>1/{n}</option>)}</select></label><label className="inline-select" title="新音符显示时值"><select aria-label="新音符显示时值" value={preferences.noteLength} onChange={e => setPrefs({ noteLength: +e.target.value })}>{[1, 2, 4, 8, 16, 32, 64].map(n => <option key={n} value={n}>1/{n}</option>)}</select></label><button className="quiet-button" disabled={!canEditSelection} onClick={() => commands.current.quantize()} title="量化选中音符" aria-label="量化选中音符"><GridFour size={15}/></button><IconButton label="电脑键盘演奏" active={keyboardEnabled} onClick={() => setKeyboardEnabled(!keyboardEnabled)}><PianoKeys size={16} /></IconButton></div>
+      <div className="transport"><IconButton transportOnly label="停止并回到起点" onClick={() => { stop(); seek(0); }}><Stop size={19} weight="fill" /></IconButton><IconButton transportOnly label={playing ? '暂停' : '播放'} className={`play-button ${playing ? 'is-playing' : ''}`} onClick={() => void togglePlay()}>{playing ? <Pause size={21} weight="fill" /> : <Play size={21} weight="fill" />}</IconButton><IconButton label="录入 MIDI / 电脑键盘" active={recording} className="record-button" onClick={() => void toggleRecord()}><Record size={21} weight="fill" /></IconButton><IconButton transportOnly label="循环播放工程" active={loop} onClick={toggleLoop}><Repeat size={20} /></IconButton><IconButton transportOnly label="节拍器" className="metronome-button" active={preferences.metronome === true} onClick={() => commands.current.metronome()}><Metronome size={19} /></IconButton>
+        <div className="lcd"><div className="position" title="小节 · 拍 · 位置"><strong data-testid="transport-position">{meterMap.format(playhead)}</strong></div><div><CommitNumberInput aria-label="当前位置速度 BPM" min={.01} max={10000} step={.01} contextKey={`${editorDocumentKey}:${project.id}:tempo:${activeTempo.tick}`} disabled={playing && playbackMode === 'native-compare'} value={Math.round(activeTempo.bpm * 100) / 100} onPendingChange={pending => setNumberPending('tempo-bpm', pending)} onCommit={value => commit('修改速度节点', p => { p.tempos = p.tempos.filter(item => item.tick !== activeTempo.tick); p.tempos.push({ tick: activeTempo.tick, bpm: value }); p.tempos.sort((a,b) => a.tick-b.tick); })} /></div><button className="signature signature-button" aria-label="编辑速度与拍号" title={playbackMode === 'native-compare' ? '编辑速度与拍号（暂停原生对照）' : '编辑速度与拍号'} onClick={() => commands.current.timing()}><strong data-testid="transport-signature">{activeMeter.numerator}/{activeMeter.denominator}</strong></button></div>
       </div>
-      <div className="playback-controls">
-        <div className="transport" role="group" aria-label="播放控制">
-          <IconButton label="上一小节" onClick={() => commands.current['previous-bar']()}><SkipBack size={15} weight="fill" /></IconButton>
-          <IconButton label="下一小节" onClick={() => commands.current['next-bar']()}><SkipForward size={15} weight="fill" /></IconButton>
-          <IconButton label="停止并回到起点" onClick={() => commands.current.stop()}><Stop size={16} weight="fill" /></IconButton>
-          <IconButton label={playing ? '暂停' : '播放'} className={`play-button ${playing ? 'is-playing' : ''}`} onClick={() => void togglePlay()}>{playing ? <Pause size={19} weight="fill" /> : <Play size={19} weight="fill" />}</IconButton>
-          <IconButton label="录入 MIDI / 电脑键盘" active={recording} className="record-button" onClick={() => void toggleRecord()}><Record size={19} weight="fill" /></IconButton>
-        </div>
-        <div className="lcd" role="group" aria-label="播放位置、速度与拍号">
-          <div className="position"><strong data-testid="transport-position">{meterMap.format(playhead)}</strong><small>小节 · 拍 · 位置</small></div>
-          <div><CommitNumberInput aria-label="当前位置速度 BPM" min={.01} max={10000} step={.01} contextKey={`${editorDocumentKey}:${project.id}:tempo:${activeTempo.tick}`} disabled={playing && playbackMode === 'native-compare'} value={Math.round(activeTempo.bpm * 100) / 100} onPendingChange={pending => setNumberPending('tempo-bpm', pending)} onCommit={value => commit('修改速度节点', p => { p.tempos = p.tempos.filter(item => item.tick !== activeTempo.tick); p.tempos.push({ tick: activeTempo.tick, bpm: value }); p.tempos.sort((a,b) => a.tick-b.tick); })} /><small>BPM</small></div>
-          <button className="signature signature-button" aria-label="编辑速度与拍号" title={playbackMode === 'native-compare' ? '编辑速度与拍号（暂停原生对照）' : '编辑速度与拍号'} onClick={() => commands.current.timing()}><strong data-testid="transport-signature">{activeMeter.numerator}/{activeMeter.denominator}</strong><small>拍号 <CaretDown size={9} /></small></button>
-        </div>
-        <div className="transport transport-options" role="group" aria-label="播放辅助">
-          <IconButton label="循环播放工程" className="cycle-button" active={loop} onClick={() => commands.current.loop()}><Repeat size={18} /></IconButton>
-          <IconButton label="节拍器" className="metronome-button" active={preferences.metronome === true} onClick={() => commands.current.metronome()}><Metronome size={19} /></IconButton>
-        </div>
-      </div>
-      <div className="output-controls">
-        <div className="master-control"><SpeakerHigh size={17} /><CommitRangeInput aria-label="总音量" min={0} max={200} value={project.audio.masterGain * 100} contextKey={`${editorDocumentKey}:master`} owner={numberEditOwner.current} getOwner={() => numberEditOwner.current} onPrepare={finishNumberDraft} onPreview={value => previewMixerMaster(value === undefined ? undefined : value / 100)} onCommit={value => changeMixerMaster(value / 100)} formatValue={value => `${Math.round(value)}%`} /></div>
-        <button className="export-button" onClick={openExport}><DownloadSimple size={15} /> 导出 <CaretDown size={10} /></button>
-      </div>
+      <div className="output-controls"><div className="master-control"><SpeakerHigh size={17} /><CommitRangeInput aria-label="总音量" min={0} max={200} value={project.audio.masterGain * 100} contextKey={`${editorDocumentKey}:master`} owner={numberEditOwner.current} getOwner={() => numberEditOwner.current} onPrepare={finishNumberDraft} onPreview={value => previewMixerMaster(value === undefined ? undefined : value / 100)} onCommit={value => changeMixerMaster(value / 100)} formatValue={value => `${Math.round(value)}%`} /></div><button className="export-button" onClick={openExport} title="导出" aria-label="导出"><DownloadSimple size={17} /></button></div>
     </header>
-    <div className="toolbar">
-      <div className="toolbar-group tool-select" role="group" aria-label="音符工具">
-        <IconButton label="绘制音符" active={tool === 'draw'} onClick={() => setTool('draw')}><PencilSimple size={16} /></IconButton>
-        <IconButton label="选择音符" active={tool === 'select'} onClick={() => setTool('select')}><Cursor size={16} /></IconButton>
-        <IconButton label="擦除音符" active={tool === 'erase'} onClick={() => setTool('erase')}><Eraser size={16} /></IconButton>
-      </div>
-      <div className="toolbar-group note-tools">
-        <label className="inline-select">吸附<select aria-label="网格吸附" value={preferences.snap} onChange={e => setPrefs({ snap: +e.target.value })}><option value="0">自由</option>{[4, 8, 16, 32, 64].map(n => <option key={n} value={n}>1/{n}</option>)}</select></label>
-        <label className="inline-select">时值<select aria-label="新音符显示时值" value={preferences.noteLength} onChange={e => setPrefs({ noteLength: +e.target.value })}>{[1, 2, 4, 8, 16, 32, 64].map(n => <option key={n} value={n}>1/{n}</option>)}</select></label>
-        <button className="quiet-button" disabled={!canEditSelection} onClick={() => commands.current.quantize()} title="量化选中音符">量化</button>
-        <IconButton label="电脑键盘演奏" active={keyboardEnabled} onClick={() => setKeyboardEnabled(!keyboardEnabled)}><PianoKeys size={16} /></IconButton>
-      </div>
-      <div className="toolbar-spacer" />
-      <button className="quiet-button preset-label" type="button" onClick={() => { setSettingsTab('keys'); setModal('settings'); }}>{preferences.preset.toUpperCase()} 操作预设</button>
-      <div className="toolbar-group audio-tools" role="group" aria-label="音频工具">
-        <button className="quiet-button" data-testid="open-audio-assist" onClick={() => openAudioAssist('chords')}><MusicNotes size={15} /> 和弦分析</button>
-        <button className="quiet-button" data-testid="open-audio-split" onClick={() => openAudioAssist('split')}><Stack size={15} /> 音频分轨</button>
-        <button className="quiet-button" onClick={() => void importReference()}><Waveform size={15} /> 参考音频</button>
-      </div>
-      <IconButton label="设置" onClick={() => setModal('settings')}><GearSix size={16} /></IconButton>
     </div>
+
     <main className="workspace">
-      {preferences.showLibrary && <aside className="library" aria-label="音色库"><div className="panel-title"><strong><Books size={14} /> 音色库</strong><span>{project.instruments.length}</span></div><label className="search"><MagnifyingGlass size={13} /><input aria-label="搜索音色" placeholder="搜索音色…" value={search} onChange={e => setSearch(e.target.value)} /></label><div className="library-section-title">方块音色</div><div className="instrument-list">{project.instruments.filter(i => `${i.name} ${i.englishName}`.toLowerCase().includes(search.toLowerCase())).map(ins => <button key={ins.id} className={`instrument-item ${track?.instrumentId === ins.id ? 'selected' : ''}`} aria-pressed={track?.instrumentId === ins.id} onClick={() => { if (track && !track.locked) changeTrack(track.id, { instrumentId: ins.id }); void audition(66, { ...newNote(0, 66), instrumentId: ins.id }); }}><span className="instrument-glyph" style={{ color: ins.color }}><InstrumentBlock instrumentId={ins.id} size={24} decorative /></span><span><strong>{ins.name}</strong><small>{ins.englishName}</small></span><i className={`sample-dot ${engine.bufferFor(ins.id) ? 'loaded' : ''}`} title={engine.bufferFor(ins.id) ? '采样已加载' : '未加载采样'} /></button>)}</div><button className="resource-card" onClick={() => { setSettingsTab('audio'); setModal('settings'); }}><Headphones size={17} /><span><strong>{library ? `${library.version} 本机资源已载入` : previewSampleCount ? '内置音色已就绪' : '正在加载内置音色…'}</strong><small>{library ? `${Object.keys(library.samples).length} 个本机采样 · ${PROFILE_STATUS[audioProfile(library.profileId).status]}` : `${previewSampleCount} 种默认音色 · 可直接试听`}</small></span></button></aside>}
-      {preferences.showInspector && <aside className="inspector" aria-label="检查器"><div className="panel-title"><strong><SlidersHorizontal size={14} /> 检查器</strong></div><div className="inspector-section note-inspector" data-has-selection={!!firstNote}><h2 className="inspector-heading">音符{selected.length > 0 && <span>{selected.length} 个已选</span>}</h2>{firstNote ? <><div className="note-display"><strong>{noteName(firstNote.midi)}</strong><span>{track?.drumPresetId ? '鼓组触发键 · 实际音高见映射' : !inNoteBlockRange(firstNote.midi + firstNote.detune / 100, project.instruments.find(instrument => instrument.id === (firstNote.instrumentId ?? track?.instrumentId))?.rootMidi) ? '超出原版音域' : '原版音域内'}</span></div>{!track?.drumPresetId && (!inNoteBlockRange(firstNote.midi + firstNote.detune / 100, project.instruments.find(instrument => instrument.id === (firstNote.instrumentId ?? track?.instrumentId))?.rootMidi)) && <div className="field-hint">实时试听保留实际音高；原版播放需要资源包或模组支持。</div>}<Field label={track?.drumPresetId ? '触发键' : '音高'}><CommitNumberInput aria-label="音符 MIDI 音高" value={firstNote.midi} min={0} max={127} step={1} integer contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('midi', pending)} onCommit={value => commitNoteNumber({ midi: value })} /></Field><Field label="开始 / 四分拍"><CommitNumberInput aria-label="音符开始拍" value={firstNote.tick / project.ppq} min={0} max={MAX_PROJECT_TICK / project.ppq} step={.25} contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('tick', pending)} onCommit={value => commitNoteNumber({ tick: Math.max(0, inspectorBeatTicks(value, project.ppq)) })} /></Field><Field label="显示时值 / 四分拍"><CommitNumberInput aria-label="音符显示时值" value={firstNote.duration / project.ppq} min={1 / project.ppq} max={MAX_PROJECT_TICK / project.ppq} step={.25} contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('duration', pending)} onCommit={value => commitNoteNumber({ duration: Math.max(1, inspectorBeatTicks(value, project.ppq)) })} /></Field><div className="field-hint">时值不截断原版采样</div><Field label="力度"><CommitRangeInput aria-label="音符力度" min={0} max={100} value={firstNote.velocity * 100} disabled={track?.locked} contextKey={noteRangeContext} owner={numberEditOwner.current} getOwner={() => numberEditOwner.current} onPrepare={finishNumberDraft} onPreview={previewNoteRange('velocity')} onCommit={value => updateNotes({ velocity: value / 100 })} formatValue={value => `${Math.round(value)}%`} /></Field><Field label="左右"><CommitRangeInput aria-label="音符左右声像" min={-100} max={100} value={firstNote.pan * 100} disabled={track?.locked} contextKey={noteRangeContext} owner={numberEditOwner.current} getOwner={() => numberEditOwner.current} onPrepare={finishNumberDraft} onPreview={previewNoteRange('pan')} onCommit={value => updateNotes({ pan: value / 100 })} formatValue={value => value === 0 ? '居中' : `${value > 0 ? 'R' : 'L'} ${Math.abs(Math.round(value))}`} /></Field><Field label="上下 / 方块"><CommitNumberInput aria-label="音符上下位置" value={firstNote.height} min={-64} max={64} step={.25} contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('height', pending)} onCommit={value => commitNoteNumber({ height: value })} /></Field><Field label="微调 / 音分"><CommitNumberInput aria-label="音符微调音高" value={firstNote.detune} min={-32768} max={32767} step={1} contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('detune', pending)} onCommit={value => commitNoteNumber({ detune: value })} /></Field><Field label="音色覆盖"><select aria-label="单音符音色" value={firstNote.instrumentId ?? ''} onChange={e => updateNotes({ instrumentId: e.target.value || undefined })}><option value="">跟随轨道</option>{project.instruments.map(i => <option key={i.id} value={i.id}>{i.name}</option>)}</select></Field>{!track?.drumPresetId && <button className="text-button" disabled={track?.locked} onClick={() => openSampleReplacement('notes')}>替换所选音符的采样…</button>}</> : <p className="selection-hint">在钢琴卷帘中选择音符以编辑属性</p>}</div>
-        {track && <div className="inspector-section"><h2 className="inspector-heading">轨道</h2><div className="inspector-track-identity" style={{ '--track-color': track.color } as React.CSSProperties}>{track.kind === 'audio' ? <Waveform size={22} /> : <InstrumentBlock instrumentId={track.instrumentId} size={23} decorative />}<div><strong title={track.name}>{track.name}</strong><small>{track.kind === 'audio' ? '音频轨道' : project.instruments.find(item => item.id === track.instrumentId)?.name}</small></div></div><div className="button-row" aria-label="轨道整理"><button aria-label="上移当前轨道" disabled={!!trackManagement.upIssue} title={trackManagement.upIssue || "与上一条可见轨道交换位置"} onClick={() => moveCurrentTrack(-1)}>上移</button><button aria-label="下移当前轨道" disabled={!!trackManagement.downIssue} title={trackManagement.downIssue || "与下一条可见轨道交换位置"} onClick={() => moveCurrentTrack(1)}>下移</button><button aria-label="删除当前轨道" disabled={!!trackManagement.deleteIssue} title={[trackManagement.deleteIssue, trackManagement.deleteDescription].filter(Boolean).join(" ")} onClick={() => deleteCurrentTrack()}>{track.audioGroup?'删除组及子轨':'删除轨道'}</button></div>{trackManagement.hidden && <p className="field-hint">当前轨道被筛选隐藏。<button className="text-button" onClick={() => filterInstruments(track.kind==='audio'?'__audio__':track.instrumentId)}>显示当前轨道</button></p>}<Field label="名称"><CommitTextInput aria-label="轨道名称" value={track.name} contextKey={`${editorDocumentKey}:${track.id}:name`} onPendingChange={pending => setNumberPending('track-name', pending)} onCommit={value => changeTrack(track.id, { name: value })} /></Field>{track.kind!=='audio' && <><Field label="默认音色"><select aria-label="轨道默认音色" value={track.instrumentId} onChange={e => changeTrack(track.id, { instrumentId: e.target.value })}>{project.instruments.map(i => <option key={i.id} value={i.id}>{i.name}</option>)}</select></Field><button className="text-button" disabled={track.locked || !!track.drumPresetId} onClick={() => openSampleReplacement('track')}>替换轨道默认音色采样…</button>{track.drumPresetId && <p className="field-hint">鼓组实际声音在映射预设中编辑；不替换触发轨占位音色。</p>}</>}</div>}
-        {track && region && <div className="inspector-section"><h2 className="inspector-heading">片段</h2>{selectedRegions.size > 1 && <p className="field-hint">仅单片段可编辑名称、长度、所属轨道和循环；请先单独选择一个片段。</p>}<Field label="片段所属轨道"><select aria-label="片段所属轨道" value={region.trackId} disabled={track.locked || selectedRegions.size !== 1} onChange={e => changeRegion(region.id, { trackId: e.currentTarget.value })} title="移动后跟随目标轨道的默认音色、混音和 Delay；保留单音符音色覆盖。">{project.tracks.map((item, index) => <option key={item.id} value={item.id} disabled={item.locked}>{index + 1}. {item.name}{item.locked ? '（已锁定）' : ''}</option>)}</select></Field><p className="field-hint">移动后跟随目标轨道的默认音色、混音和 Delay；单音符音色覆盖保持不变。</p><Field label="片段名称"><CommitTextInput aria-label="片段名称" value={pattern?.name ?? ''} contextKey={`${editorDocumentKey}:${region.id}:name`} disabled={track.locked || selectedRegions.size !== 1} onPendingChange={pending => setNumberPending('region-name', pending)} onCommit={renameCurrentRegion} /></Field><Field label="片段长度 / 四分拍"><CommitNumberInput aria-label="片段长度" value={region.length / project.ppq} min={Math.max(.25, 1 / project.ppq)} max={MAX_PROJECT_TICK / project.ppq} step={1} contextKey={numberContext} disabled={track.locked || selectedRegions.size !== 1} onPendingChange={pending => setNumberPending('region-length', pending)} onCommit={commitRegionLength} /></Field></div>}
-        {track && track.kind!=='audio' && <div className="inspector-section"><h2 className="inspector-heading">鼓组映射</h2><span>{project.drumPresets?.find(preset => preset.id === track.drumPresetId)?.name ?? '普通音符轨道'}</span><button data-testid="edit-drum-preset" disabled={track.locked} onClick={openDrumPresetEditor}>{track.drumPresetId ? '管理映射预设…' : '绑定 / 管理鼓组预设…'}</button><p className="field-hint">主卷帘保留单个触发音符，预设内编辑实际子音符。</p></div>}
-        {track && track.kind!=='audio' && <DelayEditor value={track.delay} disabled={track.locked} contextKey={delayContext} onChange={changeTrackDelay} owner={numberEditOwner.current} getOwner={() => numberEditOwner.current} onPrepare={finishNumberDraft} previewDuration={delayPreviewDuration} secondsPerBeat={60 / tempoMap.at(delayPreviewOrigin).bpm} />}
-        <div className="inspector-section verification"><h2 className="inspector-heading">声音配置</h2><strong>{profile.name}</strong><span className="verification-state">{profile.status === 'partially-measured' ? '部分游戏场景已对照' : '待游戏录音验收'}</span><small>平面声场 · 左右 / 上下<br />{library?.nativeLibrary ? '原生 OpenAL 可用于离线导出' : 'Web Audio 预览引擎'}</small><button className="text-button" onClick={() => { setSettingsTab('audio'); setModal('settings'); }}>查看声音设置…</button></div>
-      </aside>}
-      <section className="center-workspace"><ResizableEditorPanels activePanel={focus} onActivePanel={setFocus} minimumTop={referenceAsset ? 194 : 150} arrangement={<>
-        <div className="section-heading arrangement-heading">
-          <div className="editor-title"><MusicNotes size={15} /><strong>编曲区</strong>{selectedAudioClips.size > 0 && <span className="selection-badge" aria-live="polite">已选 {selectedAudioClips.size} 音频片段</span>}{selectedRegions.size > 0 && <span className="selection-badge" aria-live="polite">已选 {selectedRegions.size} 片段{hiddenRegionCount ? `（${hiddenRegionCount} 隐藏）` : ''}</span>}</div>
-          <div className="arrangement-heading-tools">
-            <MenuBar label="编曲区菜单" menus={arrangementMenus} onCommand={command => commands.current[command]?.()} />
-            <TrackInstrumentFilter tracks={project.tracks} instruments={project.instruments} value={instrumentFilter} onChange={filterInstruments} context="编曲区" />
-            {track && instrumentFilter && track.instrumentId !== instrumentFilter && <button onClick={() => filterInstruments(track.kind==='audio'?'__audio__':track.instrumentId)} title="切换筛选以显示当前选中轨道">显示当前轨道</button>}
-            {hiddenRegionCount > 0 && <button onClick={() => filterInstruments('')}>显示全部所选</button>}
-            {selectedRegions.size > 0 && regionGroupIssue && <span className="arrangement-issue" role="status" title={regionGroupIssue}><Warning size={13} aria-hidden="true" /><span className="arrangement-issue-message">{regionGroupIssue}</span></span>}
-            {lastClipboardKind.current === 'regions' && regionClipboard.current && <span className="field-hint clipboard-hint" aria-label="片段剪贴板">{regionClipboard.current.regions.length} 个片段 · 播放头 → {track?.name ?? '新轨道'}</span>}
-            <div className="arrangement-action-group" role="group" aria-label="片段编辑">
-              <button aria-label="粘贴片段" disabled={!canPasteRegionSelection} onClick={pasteSelection} title={regionPasteTargetIssue || `在播放头粘贴到${track?.name ?? '新轨道'}`}><ClipboardText size={14} /><span>粘贴</span></button>
-              <button aria-label="在播放头拆分片段" disabled={!!(selectedAudioClips.size ? audioSplitIssue : regionSplitIssue)} onClick={splitSelectedRegions} title={(selectedAudioClips.size ? audioSplitIssue : regionSplitIssue) || `${displayShortcut(bindings['split-region'], shortcutPlatform)} · 在 ${meterMap.format(playhead)} 拆分`}><Scissors size={14} /><span>拆分</span></button>
-              <button disabled={selectedAudioClips.size ? !!audioSelectionIssue : !!regionGroupIssue} onClick={duplicateCurrentRegion} aria-label="独立复制" title={regionGroupIssue || '为全部所选片段创建独立副本'}><Copy size={14} /><span>独立复制</span></button>
-              <button className={region?.loop ? 'selected-text' : ''} aria-label="片段循环" aria-pressed={!!region?.loop} disabled={!region || selectedRegions.size !== 1 || track?.locked} title="片段循环" onClick={() => region && changeRegion(region.id, { loop: !region.loop })}><Repeat size={14} /><span>片段循环</span></button>
-            </div>
-            <div className="arrangement-action-group" role="group" aria-label="播放循环">
-              <button aria-label="局部循环" className={loop && cycleEnabled ? 'selected-text' : ''} aria-pressed={loop && cycleEnabled} onClick={toggleCycle} title="局部循环 · 标尺上沿拖动设置范围"><Repeat size={14} /><span>局部循环</span></button>
-              <button aria-label="按所选片段设置循环" title="按所选片段设置循环" onClick={cycleSelection} disabled={!selectedRegions.size && !selectedAudioClips.size}>循环所选</button>
-            </div>
-            {track?.drumPresetId && <button className="drum-preset-edit-entry" aria-label="编辑鼓组预设" data-testid="edit-drum-preset-toolbar" disabled={track.locked} onClick={openDrumPresetEditor} title="编辑鼓组预设"><PianoKeys size={14} /><span data-testid="active-drum-preset" title="应用修改会影响所有引用轨道；需独立编辑请在管理器复制为独立预设。">{activeDrumPreset?.name ?? '预设缺失'} · {drumPresetReferences} 轨引用</span></button>}
-            <div className="arrangement-action-group" role="group" aria-label="编曲区缩放">
-              <button aria-label="缩小编曲区" title="缩小编曲区" onClick={() => setArrangementZoom(v => clamp(v - 6, 16, 100))}><Minus size={14} /></button>
-              <button aria-label="放大编曲区" title="放大编曲区" onClick={() => setArrangementZoom(v => clamp(v + 6, 16, 100))}><Plus size={14} /></button>
-            </div>
-          </div>
-        </div>
-        <Arrangement onAddDrumTrack={addDrumTrack} hasUsedStemSplitter={stemSelections.current.has(project.id)} onAudioTrim={trimAudioClip} onMidiChordAction={midiChordAction} onEditGlobalChord={editGlobalChord} onCreateGlobalChord={createGlobalChord} onDeleteGlobalChord={removeGlobalChord} selectedGlobalChord={selectedGlobalChord} onSelectGlobalChord={selectGlobalChord} onEditChordGroup={changeChordGroup} showChordTrack={showChordTrack} onToggleChordTrack={commands.current['chord-track']} onTrackDelete={id => deleteCurrentTrack(id)} project={project} preset={preferences.preset} selectedAudioClips={selectedAudioClips} onAudioSelect={selectAudioClips} onRegionGroupCopy={copyMovedRegions} onNumberPending={setNumberPending} cycleRange={cycleRange} cycleEnabled={loop && cycleEnabled} onCycleChange={changeCycleRange} onRegionAction={(value, action) => { selectRegion(value); setFocus('arrangement'); setTimeout(() => commands.current[action]?.(), 0); }} audioPeaks={audioPeaks} onAudioDrop={dropArrangementAudio} onImportAudio={window.desktop?.chooseAudioAssistInput ? id => void chooseArrangementAudio(id) : undefined} onFilesDrop={(files,tick,trackId) => void dropFiles(files,tick,trackId)} onAudioMove={moveAudioClip} onAudioAction={(clip,action)=>void audioClipAction(clip,action)} instrumentFilter={instrumentFilter} meter={meterMap} snap={preferences.snap} zoom={arrangementZoom} selectedRegion={region?.id ?? ''} selectedRegions={selectedRegions} onRegionSelection={selectRegionGroup} onRegionGroupChange={changeRegionGroup} onGestureMessage={setMessage} selectedTrack={track?.id ?? ''} playhead={playhead} gestureOwner={numberEditOwner.current} getGestureOwner={() => numberEditOwner.current} onSelect={selectRegion} onTrack={selectTrack} onTrackOpen={openTrackDrumPreset} onTrackChange={changeTrack} onRegionChange={changeRegion} onTrimRegion={trimCurrentRegion} onAddTrack={addTrack} onCreateRegion={createRegion} onSeek={seek} onFocus={() => setFocus('arrangement')} referencePeaks={referencePeaks} onReferenceChange={changeReference} onReferenceRemove={removeReference} />
-        </>} piano={<><div className="editor-heading"><div className="editor-title"><PianoKeys size={15} /><strong>钢琴卷帘</strong>{pattern && <span className="breadcrumb" title={`${track?.name} · ${pattern.name}`}>{pattern.name}</span>}</div><div><span className="selection-badge">{selected.length ? `已选择 ${selected.length} 个音符` : `${pattern?.notes.length ?? 0} 个音符`}</span><button aria-label="显示全部音符" title="显示当前片段全部音符" disabled={!pattern} onClick={() => commands.current['piano-fit-all']()}>全部</button><button aria-label="显示所选音符" title="显示所选音符" disabled={!selected.length} onClick={() => commands.current['piano-fit-selection']()}>所选</button><PianoZoomControls zoom={zoom} rowHeight={pianoRowHeight} onZoom={setZoom} onRowHeight={setPianoRowHeight} disabled={!pattern} /></div></div>
-        {pattern && track && region ? <PianoRoll instruments={project.instruments} drumRows={track.drumPresetId ? gmDrumRows(project.drumPresets?.find(preset => preset.id === track.drumPresetId), project.instruments) : undefined} guidePitches={project.drumPresets?.find(preset => preset.id === track.drumPresetId)?.mappings.map(mapping => mapping.trigger)} viewKey={`${editorDocumentKey}:${project.id}:${region.id}`} viewRequest={pianoViewRequest} pattern={pattern} track={track} gestureOwner={numberEditOwner.current} getGestureOwner={() => numberEditOwner.current} onPrepareGesture={preparePianoGesture} preset={preferences.preset} region={region} onTrimRegion={trimCurrentRegion} ppq={project.ppq} meter={meterMap} origin={sourceOrigin} onSeek={seek} selected={selectedNotes} tool={tool} snap={preferences.snap} noteLength={preferences.noteLength} zoom={zoom} playhead={region && pattern ? patternPlayhead(playhead, region, pattern) : -1} onZoom={setZoom} rowHeight={pianoRowHeight} onRowHeight={setPianoRowHeight} onSelect={setSelectedNotes} onEdit={editNotes} onAudition={(midi, note) => void audition(midi, note)} onFocus={() => setFocus('piano')} /> : <div className="editor-empty"><PianoKeys size={32} /><p>{track?.kind==='audio'?'音频轨道：拖动片段下缘可裁剪；右键片段进入分轨或和弦分析':track ? '选择一个片段，或在当前轨道创建新片段' : '创建一条轨道或导入 MIDI'}</p><button disabled={track?.locked||track?.kind==='audio'} onClick={() => track ? createRegion(track.id, playhead) : addTrack()}>{track ? '在当前轨道创建片段' : '添加轨道'}</button></div>}
+      {preferences.showLibrary && <aside className="library" aria-label="音色库"><InstrumentLibrary instruments={project.instruments} value={track?.instrumentId}
+        loaded={id=>!!engine.bufferFor(id)} onPick={id=>{
+          if (track && !track.locked) changeTrack(track.id, { instrumentId: id });
+          void audition(66, { ...newNote(0, 66), instrumentId: id });
+        }}/></aside>}
+      <section className="center-workspace"><ResizableEditorPanels trackJump={trackJump} activePanel={focus} onActivePanel={setFocus} minimumTop={referenceAsset ? 194 : 150} minimumBottom={preferences.showMixer ? 152 : 230} arrangement={<><div className="section-heading arrangement-heading"><div className="arrangement-heading-tools"><TrackInstrumentFilter tracks={project.tracks} instruments={project.instruments} value={instrumentFilter} onChange={filterInstruments} context="编曲区" />{track && instrumentFilter && track.instrumentId !== instrumentFilter && <button onClick={() => filterInstruments(track.kind==='audio'?'__audio__':track.instrumentId)} title="切换筛选以显示当前选中轨道">显示当前轨道</button>}{hiddenRegionCount > 0 && <button onClick={() => filterInstruments('')}>显示全部所选</button>}<span className="arrangement-issue" role="status" title={selectedRegions.size > 0 && regionGroupIssue || undefined}><Warning size={12} aria-hidden="true" style={{ visibility: selectedRegions.size > 0 && regionGroupIssue ? 'visible' : 'hidden' }} /><span className="arrangement-issue-message">{selectedRegions.size > 0 ? regionGroupIssue : ''}</span></span>{cycleRange && <button type="button" aria-label="清除循环范围" title="清除循环范围并退出循环播放" onClick={clearCycle}><X size={13} />清除循环</button>}<details className="clip-actions" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }} onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector('summary')?.focus();
+              event.stopPropagation();
+            }
+          }}><summary>片段操作 <CaretDown size={12}/></summary><div className="actions-list" onClick={event => {
+              if ((event.target as Element).closest('button:enabled')) event.currentTarget.closest('details')!.open = false;
+            }}><span className="tiny-divider" />{lastClipboardKind.current === 'regions' && regionClipboard.current && <span className="field-hint" aria-label="片段剪贴板">{regionClipboard.current.regions.length} 个片段 · 播放头 → {track?.name ?? '新轨道'}</span>}<button aria-label="粘贴片段" disabled={!canPasteRegionSelection} onClick={pasteSelection} title={regionPasteTargetIssue || `在播放头粘贴到${track?.name ?? '新轨道'}`}>粘贴片段</button><button aria-label="在播放头拆分片段" disabled={!!(selectedAudioClips.size ? audioSplitIssue : regionSplitIssue)} onClick={splitSelectedRegions} title={(selectedAudioClips.size ? audioSplitIssue : regionSplitIssue) || `${displayShortcut(bindings['split-region'], shortcutPlatform)} · 在 ${meterMap.format(playhead)} 拆分`}><Scissors size={13} /> 拆分</button><button disabled={selectedAudioClips.size ? !!audioSelectionIssue : !!regionGroupIssue} onClick={duplicateCurrentRegion} title={regionGroupIssue || '为全部所选片段创建独立副本'}><Copy size={13} /> 独立复制</button><button className={region?.loop ? 'selected-text' : ''} aria-pressed={!!region?.loop} disabled={!region || selectedRegions.size !== 1 || track?.locked} onClick={() => region && changeRegion(region.id, { loop: !region.loop })}><Repeat size={14} /> 片段循环</button><span className="tiny-divider" /><button aria-label="局部循环" className={loop && cycleEnabled ? 'selected-text' : ''} aria-pressed={loop && cycleEnabled} onClick={toggleCycle} title="标尺上半区拖动设置范围；范围随工程保存"><Repeat size={13} /> 局部循环</button><button aria-label="按所选片段设置循环" onClick={cycleSelection} disabled={!selectedRegions.size && !selectedAudioClips.size}>循环所选</button><span className="tiny-divider" /><div className="drum-track-actions"><button aria-label="添加鼓组轨道" onClick={addDrumTrack}>＋ 添加鼓组轨道</button>{track?.drumPresetId && <><button className="drum-preset-edit-entry" aria-label="编辑鼓组预设" data-testid="edit-drum-preset-toolbar" disabled={track.locked} onClick={openDrumPresetEditor}>编辑鼓组预设</button></>}{track?.drumPresetId && <span data-testid="active-drum-preset" title="应用修改会影响所有引用轨道；需独立编辑请在管理器复制为独立预设。">{activeDrumPreset?.name ?? '预设缺失'} · {drumPresetReferences} 轨引用</span>}</div></div></details><button aria-label="缩小编曲区" onClick={() => setArrangementZoom(v => clamp(v - 6, 16, 100))}><Minus size={12} /></button><button aria-label="放大编曲区" onClick={() => setArrangementZoom(v => clamp(v + 6, 16, 100))}><Plus size={12} /></button></div></div>
+        <Arrangement showMixer={preferences.showMixer} trackJump={trackJump} onTrackLocated={request=>setTrackJump(pending=>pending===request?undefined:pending)} onArrangementTrackAction={action => {
+    let issue: string | undefined;
+    const labels = {create: '创建轨道分组', toggle: '折叠或展开分组', rename: '重命名分组', ungroup: '解组', move: '调整轨道顺序'};
+    commit(labels[action.type], current => { issue = applyArrangementTrackAction(current, action); });
+    if (issue) setMessage(issue === 'Drag a group header to move the entire group.' ? '拖动分组把手移动整组；成员只能在同组内排序。' : issue);
+  }} appearance={preferences.appearance} placement={clipPlacement} onCycleClear={clearCycle} onAddDrumTrack={addDrumTrack} hasUsedStemSplitter={stemSelections.current.has(project.id)} onAudioTrim={trimAudioClip} onMidiChordAction={midiChordAction} onEditGlobalChord={editGlobalChord} onCreateGlobalChord={createGlobalChord} onDeleteGlobalChord={removeGlobalChord} selectedGlobalChord={selectedGlobalChord} onSelectGlobalChord={selectGlobalChord} onEditChordGroup={changeChordGroup} showChordTrack={showChordTrack} onToggleChordTrack={commands.current['chord-track']} onTrackDelete={id => deleteCurrentTrack(id)} project={project} preset={preferences.preset} selectedAudioClips={selectedAudioClips} onAudioSelect={selectAudioClips} onRegionGroupCopy={copyMovedRegions} onNumberPending={setNumberPending} cycleRange={cycleRange} cycleEnabled={loop && cycleEnabled} onCycleChange={changeCycleRange} onMuteRegions={toggleRegionMute} onRegionAction={(value, action) => { selectRegion(value); setFocus('arrangement'); setTimeout(() => commands.current[action]?.(), 0); }} audioPeaks={audioPeaks} onAudioDrop={dropArrangementAudio} onImportAudio={window.desktop?.chooseAudioAssistInput ? id => void chooseArrangementAudio(id) : undefined} onFilesDrop={(files,tick,trackId) => void dropFiles(files,tick,trackId)} onAudioMove={moveAudioClip} onAudioAction={(clip,action)=>void audioClipAction(clip,action)} instrumentFilter={instrumentFilter} meter={meterMap} snap={preferences.snap} zoom={arrangementZoom} selectedRegion={region?.id ?? ''} selectedRegions={selectedRegions} onRegionSelection={selectRegionGroup} onRegionGroupChange={changeRegionGroup} onGestureMessage={setMessage} selectedTrack={track?.id ?? ''} playhead={playhead} gestureOwner={numberEditOwner.current} getGestureOwner={() => numberEditOwner.current} onSelect={selectRegion} onTrack={selectTrack} onTrackOpen={openTrackDrumPreset} onTrackChange={changeTrack} onRegionChange={changeRegion} onTrimRegion={trimCurrentRegion} onAddTrack={addTrack} onCreateRegion={createRegion} onSeek={seek} onFocus={() => setFocus('arrangement')} referencePeaks={referencePeaks} onReferenceChange={changeReference} onReferenceRemove={removeReference} />
+        </>} piano={<><div className="editor-heading">
+          {overview && <MultiRollTarget roll={overview} meter={meterMap} isolated={isolated} onToggle={() => toggleRollFocus()} onChange={next => {
+            selectRegion(next.region);
+            setFocus('piano');
+            studioRoot.current?.querySelector<HTMLCanvasElement>('.piano-viewport canvas')?.focus({preventScroll:true});
+          }} />}
+          <div className="roll-tools"><button aria-label="显示全部音符" title="显示所选片段全部音符" disabled={!pattern} onClick={() => commands.current['piano-fit-all']()}>适配全部</button><button aria-label="显示所选音符" title="显示所选音符" disabled={multi ? !selectedNotes.size : !selected.length} onClick={() => commands.current['piano-fit-selection']()}>适配所选</button><PianoZoomControls drums={!multi && !!track?.drumPresetId} zoom={zoom} rowHeight={pianoRowHeight} onZoom={setZoom} onRowHeight={setPianoRowHeight} disabled={!pattern} /></div></div>
+        {pattern && track && region ? <AgentPianoRoll editingDrum={modal==='drum-presets' ? drumEditor?.target?.midi : undefined} onEditDrum={editDrumRow} activity={activity} tempo={tempoMap} editFeedback={editFeedback} instruments={project.instruments} multi={multi} isolated={isolated} onToggleSource={overview ? toggleRollFocus : undefined} drumRows={!multi && track.drumPresetId ? gmDrumRows(project.drumPresets?.find(preset => preset.id === track.drumPresetId), project.instruments) : undefined} guidePitches={multi ? undefined : project.drumPresets?.find(preset => preset.id === track.drumPresetId)?.mappings.map(mapping => mapping.trigger)} viewKey={`${editorDocumentKey}:${project.id}:${multi?.pattern.id ?? region.id}`} viewRequest={pianoViewRequest} pattern={rollPattern!} track={rollTrack!} gestureOwner={numberEditOwner.current} getGestureOwner={() => numberEditOwner.current} onPrepareGesture={preparePianoGesture} preset={preferences.preset} region={multi ? undefined : region} onTrimRegion={trimCurrentRegion} ppq={project.ppq} meter={meterMap} origin={rollOrigin} onSeek={seek} selected={selectedNotes} tool={tool} snap={preferences.snap} noteLength={preferences.noteLength} zoom={zoom} playhead={multi ? playhead : region && pattern ? patternPlayhead(playhead, region, pattern) : -1} onZoom={setZoom} rowHeight={pianoRowHeight} onRowHeight={setPianoRowHeight} onSelect={selectRollNotes} onMuteNotes={toggleNoteMute} onSelectRows={selectKeyboardRows} onEdit={editNotes} onAudition={(midi, note) => void audition(midi, note, multi && note ? note.tick : undefined, note && multi?.byId.get(note.id)?.source.track)} onFocus={() => setFocus('piano')} /> : <div className="editor-empty"><PianoKeys size={32} />{track?.kind!=='audio' && <button disabled={track?.locked} onClick={() => track ? createRegion(track.id, playhead) : addTrack()}>{track ? '在当前轨道创建片段' : '添加轨道'}</button>}</div>}
         </>} />
-        {preferences.showMixer && <Mixer project={project} selectedTrack={track?.id ?? ''} instrumentFilter={instrumentFilter} onInstrumentFilter={filterInstruments} onSelect={selectMixerTrack} onTrackChange={changeMixerTrack} onMasterChange={changeMixerMaster} onTrackPreview={previewMixerTrack} onMasterPreview={previewMixerMaster} meters={meters} masterMeter={masterMeter} playing={playing} meterScope={mixerMeterScope} gestureOwner={numberEditOwner.current} getGestureOwner={() => numberEditOwner.current} />}
+        {preferences.showMixer && <Mixer project={project} onPrepareChannelToggle={finishNumberDraft} selectedTrack={track?.id ?? ''} instrumentFilter={instrumentFilter} onInstrumentFilter={filterInstruments} onSelect={selectMixerTrack} onTrackChange={changeMixerTrack} onMasterChange={changeMixerMaster} onTrackPreview={previewMixerTrack} onMasterPreview={previewMixerMaster} meters={meters} masterMeter={masterMeter} stereo={stereoMeters} playing={playing} meterScope={mixerMeterScope} gestureOwner={numberEditOwner.current} getGestureOwner={() => numberEditOwner.current} numberContextKey={`${editorDocumentKey}:${numberGeneration}`} getNumberContextKey={() => `${editorDocumentKey}:${numberEditOwner.current.generation}`} onNumberPending={setNumberPending} />}
       </section>
-
+      {preferences.showInspector && <aside className="inspector" aria-label="检查器"><div className="inspector-content">{firstNote && <div className="inspector-section">{selected.length > 1 && <div className="inspector-heading">{selected.length} 个已选</div>}<div className="pitch-summary"><div className="pitch-caption"><i style={{background:track?.color}}/>{track?.name}</div><div className="note-display"><strong>{noteName(firstNote.midi)}</strong><div className="pitch-ids"><b>MIDI {firstNote.midi}</b><span>{track?.drumPresetId ? '鼓组触发键 · 实际音高见映射' : !inNoteBlockRange(firstNote.midi + firstNote.detune / 100, project.instruments.find(instrument => instrument.id === (firstNote.instrumentId ?? track?.instrumentId))?.rootMidi) ? '超出原版音域' : '原版音域内'}</span></div></div></div>{!track?.drumPresetId && (!inNoteBlockRange(firstNote.midi + firstNote.detune / 100, project.instruments.find(instrument => instrument.id === (firstNote.instrumentId ?? track?.instrumentId))?.rootMidi)) && <div className="field-hint">实时试听保留实际音高；原版播放需要资源包或模组支持。</div>}<Field label={track?.drumPresetId ? '触发键' : '音高'}><CommitNumberInput aria-label="音符 MIDI 音高" value={firstNote.midi} min={0} max={127} step={1} integer contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('midi', pending)} onCommit={value => commitNoteNumber({ midi: value })} /></Field><div className="timing-pair"><Field label="开始（拍）"><CommitNumberInput aria-label="音符开始拍" value={firstNote.tick / project.ppq} min={0} max={MAX_PROJECT_TICK / project.ppq} step={.25} contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('tick', pending)} onCommit={value => commitNoteNumber({ tick: Math.max(0, inspectorBeatTicks(value, project.ppq)) })} /></Field><Field label="时值（拍）"><CommitNumberInput aria-label="音符显示时值" value={firstNote.duration / project.ppq} min={1 / project.ppq} max={MAX_PROJECT_TICK / project.ppq} step={.25} contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('duration', pending)} onCommit={value => commitNoteNumber({ duration: Math.max(1, inspectorBeatTicks(value, project.ppq)) })} /></Field></div><Field label="力度"><CommitRangeInput aria-label="音符力度" min={0} max={100} value={firstNote.velocity * 100} disabled={track?.locked} contextKey={noteRangeContext} owner={numberEditOwner.current} getOwner={() => numberEditOwner.current} onPrepare={finishNumberDraft} onPreview={previewNoteRange('velocity')} onCommit={value => updateNotes({ velocity: value / 100 })} formatValue={value => `${Math.round(value)}%`} /></Field><Field label="左右"><CommitRangeInput aria-label="音符左右声像" min={-100} max={100} value={firstNote.pan * 100} disabled={track?.locked} contextKey={noteRangeContext} owner={numberEditOwner.current} getOwner={() => numberEditOwner.current} onPrepare={finishNumberDraft} onPreview={previewNoteRange('pan')} onCommit={value => updateNotes({ pan: value / 100 })} formatValue={value => value === 0 ? '居中' : `${value > 0 ? 'R' : 'L'} ${Math.abs(Math.round(value))}`} /></Field><details className="extra"><summary>更多音符参数 <CaretDown size={12}/></summary><Field label="上下 / 方块"><CommitNumberInput aria-label="音符上下位置" value={firstNote.height} min={-64} max={64} step={.25} contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('height', pending)} onCommit={value => commitNoteNumber({ height: value })} /></Field><Field label="微调 / 音分"><CommitNumberInput aria-label="音符微调音高" value={firstNote.detune} min={-32768} max={32767} step={1} contextKey={numberContext} disabled={track?.locked} onPendingChange={pending => setNumberPending('detune', pending)} onCommit={value => commitNoteNumber({ detune: value })} /></Field><Field label="音色覆盖"><select aria-label="单音符音色" value={firstNote.instrumentId ?? ''} onChange={e => updateNotes({ instrumentId: e.target.value || undefined })}><option value="">跟随轨道</option>{project.instruments.map(i => <option key={i.id} value={i.id}>{i.name}</option>)}</select></Field>{!track?.drumPresetId && <button className="text-button" disabled={track?.locked} onClick={() => openSampleReplacement('notes')}>替换所选音符的采样…</button>}</details></div>}
+        {canEditSelection && <RollBatchControls key={numberContext} roll={multi} ids={selectedNotes} division={preferences.snap || 16}
+          onVelocity={(value, mode) => {
+            if (!multi || !finishNumberDraft()) return;
+            editNotes('批量调整力度', notes => changeNoteVelocities(notes, selectedNotes, value, mode));
+            studioRoot.current?.querySelector<HTMLCanvasElement>('.piano-viewport canvas')?.focus({preventScroll:true});
+          }}
+          onQuantize={(strength,swing) => {
+            if (!finishNumberDraft()) return;
+            quantizeNoteSelection(strength,swing);
+            studioRoot.current?.querySelector<HTMLCanvasElement>('.piano-viewport canvas')?.focus({preventScroll:true});
+          }} />}
+        {track && <div className="inspector-section"><div className="current-track">{track.kind === 'audio' ? <Waveform size={32} /> : <InstrumentBlock instrumentId={track.instrumentId} size={32}/>}<div><strong>{track.name}</strong><small>{project.instruments.find(item=>item.id===track.instrumentId)?.name}</small></div></div><details className="extra"><summary>轨道与片段参数 <CaretDown size={12}/></summary><div className="button-row" aria-label="轨道整理"><button aria-label="上移当前轨道" disabled={!!trackManagement.upIssue} title={trackManagement.upIssue || "与上一条可见轨道交换位置"} onClick={() => moveCurrentTrack(-1)}>上移</button><button aria-label="下移当前轨道" disabled={!!trackManagement.downIssue} title={trackManagement.downIssue || "与下一条可见轨道交换位置"} onClick={() => moveCurrentTrack(1)}>下移</button><button aria-label="删除当前轨道" disabled={!!trackManagement.deleteIssue} title={[trackManagement.deleteIssue, trackManagement.deleteDescription].filter(Boolean).join(" ")} onClick={() => deleteCurrentTrack()}>{track.audioGroup?'删除组及子轨':'删除轨道'}</button></div>{trackManagement.hidden && <p className="field-hint">当前轨道被筛选隐藏。<button className="text-button" onClick={() => filterInstruments(track.kind==='audio'?'__audio__':track.instrumentId)}>显示当前轨道</button></p>}<Field label="名称"><CommitTextInput aria-label="轨道名称" value={track.name} contextKey={`${editorDocumentKey}:${track.id}:name`} onPendingChange={pending => setNumberPending('track-name', pending)} onCommit={value => changeTrack(track.id, { name: value })} /></Field>{track.kind!=='audio' && <><Field label="默认音色"><select aria-label="轨道默认音色" value={track.instrumentId} onChange={e => changeTrack(track.id, { instrumentId: e.target.value })}>{project.instruments.map(i => <option key={i.id} value={i.id}>{i.name}</option>)}</select></Field><button className="text-button" disabled={track.locked || !!track.drumPresetId} onClick={() => openSampleReplacement('track')}>替换轨道默认音色采样…</button>{track.drumPresetId && <p className="field-hint">鼓组实际声音在映射预设中编辑；不替换触发轨占位音色。</p>}</>}{region && <>{selectedRegions.size > 1 && <p className="field-hint">仅单片段可编辑名称、长度、所属轨道和循环；请先单独选择一个片段。</p>}<Field label="片段所属轨道"><select aria-label="片段所属轨道" value={region.trackId} disabled={track.locked || selectedRegions.size !== 1} onChange={e => changeRegion(region.id, { trackId: e.currentTarget.value })} title="移动后跟随目标轨道的默认音色、混音和 Delay；保留单音符音色覆盖。">{project.tracks.map((item, index) => <option key={item.id} value={item.id} disabled={item.locked}>{index + 1}. {item.name}{item.locked ? '（已锁定）' : ''}</option>)}</select></Field><p className="field-hint">移动后跟随目标轨道的默认音色、混音和 Delay；单音符音色覆盖保持不变。</p><Field label="片段名称"><CommitTextInput aria-label="片段名称" value={region.name ?? pattern?.name ?? ''} contextKey={`${editorDocumentKey}:${region.id}:name`} disabled={track.locked || selectedRegions.size !== 1} onPendingChange={pending => setNumberPending('region-name', pending)} onCommit={renameCurrentRegion} /></Field><Field label="片段长度 / 四分拍"><CommitNumberInput aria-label="片段长度" value={region.length / project.ppq} min={Math.max(1 / project.ppq, Math.min(.25, Math.round(project.ppq / 4) / project.ppq))} max={MAX_PROJECT_TICK / project.ppq} step={1} contextKey={numberContext} disabled={track.locked || selectedRegions.size !== 1} onPendingChange={pending => setNumberPending('region-length', pending)} onCommit={commitRegionLength} /></Field></>}</details></div>}
+        {track && track.kind!=='audio' && <div className="inspector-section"><details className="extra"><summary>鼓组映射 <CaretDown size={12}/></summary><span>{project.drumPresets?.find(preset => preset.id === track.drumPresetId)?.name ?? '普通音符轨道'}</span>{track.drumPresetId && <button onClick={openDrumSteps} disabled={recording || track.locked}>鼓组步进…</button>}<button data-testid="edit-drum-preset" disabled={track.locked} onClick={openDrumPresetEditor}>{track.drumPresetId ? '管理映射预设…' : '绑定 / 管理鼓组预设…'}</button></details></div>}
+        {track && track.kind!=='audio' && <details className="effect-fold"><summary>Delay 回声 <CaretDown size={12}/></summary><DelayEditor value={track.delay} onFishbone={()=>setModal('fishbone-preview')} disabled={track.locked} contextKey={delayContext} onChange={changeTrackDelay} onPendingChange={setNumberPending} previewDuration={delayPreviewDuration} secondsPerBeat={60 / tempoMap.at(delayPreviewOrigin).bpm} /></details>}
+        <details className="inspector-section verification extra"><summary>声音配置 <CaretDown size={12}/></summary><strong>{profile.name}</strong><span className="verification-state">{profile.status === 'partially-measured' ? '部分游戏场景已对照' : '待游戏录音验收'}</span><small>平面声场 · 左右 / 上下<br />{library?.nativeLibrary ? '原生 OpenAL 可用于离线导出' : 'Web Audio 预览引擎'}</small><button className="text-button" onClick={() => { setSettingsTab('audio'); setModal('settings'); }}>查看声音设置…</button></details>
+      </div></aside>}
     </main>
-    <footer className="status-bar"><div className="status-message"><span className={`status-dot ${library ? 'ready' : ''}`} />{message}</div><button className={`warning-count ${warnings.length ? 'has-warnings' : ''}`} onClick={() => setModal('help')}><Warning size={13} /> {warnings.length}</button><span>{project.tracks.length} 轨 · {flatCount === undefined ? '音符展开超限' : flatCount.toLocaleString() + ' 音符'}</span><span className="status-divider" /><button onClick={() => setModal('help')}>快捷操作</button></footer>
+    <footer className="status-bar">{window.desktop?.agent &&
+      <AgentActivity activity={activity} state={agent.state} revision={revision} zoom={arrangementZoom}
+        onRevoke={()=>agent.update(window.desktop!.agent!.revoke())}
+        onDisconnect={()=>agent.update(window.desktop!.agent!.enable(false))}/>}<div className="status-message">{message && <span className={`status-dot ${library ? 'ready' : ''}`} />}{message}</div><button className={`warning-count ${warnings.length ? 'has-warnings' : ''}`} onClick={() => setModal('help')}><Warning size={13} /> {warnings.length}</button><span>{project.tracks.length} 轨 · {flatCount === undefined ? '音符展开超限' : flatCount.toLocaleString() + ' 音符'}</span><span className="status-divider" /><button className={preferences.showMixer ? 'active-text' : ''} onClick={() => setPrefs({ showMixer: !preferences.showMixer })}><SlidersHorizontal size={14} /> 混音器</button><button onClick={() => setModal('help')}>快捷操作</button></footer>
+    </div>
 
-    {audioImport && <div className="audio-source-target" role="status">{audioImport.name} · {audioImport.message}<button onClick={()=>{audioImportGeneration.current++;void window.desktop?.cancelAudioAssist?.(audioImport.id);setAudioImport(undefined);setMessage(audioImport.kind === 'chords' ? '已取消和弦分析。' : '已取消音频导入。');}}>{audioImport.kind === 'chords' ? '取消和弦分析' : '取消音频导入'}</button></div>}
-    {modal==='audio-import-options'&&audioDropOptions&&<Modal title="导入多个音频文件" onClose={()=>setModal(null)}><p>{audioDropOptions.files.length} 个文件 · 检测曲速，保持放置方式与工程速度</p><button onClick={()=>{const o=audioDropOptions;setModal(null);void importArrangementAudio(o.files,o.tick,undefined,'tracks');}}>每个文件新建音频轨（同一位置）</button><button disabled={!audioDropOptions.trackId||project.tracks.find(t=>t.id===audioDropOptions.trackId)?.kind!=='audio'} onClick={()=>{const o=audioDropOptions;setModal(null);void importArrangementAudio(o.files,o.tick,o.trackId,'sequence');}}>在目标音频轨顺序排列</button></Modal>}
+    {audioImport && <div className="audio-source-target" role="status">{audioImport.name} · {audioImport.message}<button onClick={() => {
+      cancelAudioTask();
+      setMessage(`已取消${audioImport.kind === 'chords' ? '和弦分析' : audioImport.kind === 'tempo' ? '曲速检测' : '音频导入'}。`);
+    }}>{audioImport.kind === 'chords' ? '取消和弦分析' : audioImport.kind === 'tempo' ? '取消曲速检测' : '取消音频导入'}</button></div>}
+    {modal==='audio-import-options'&&audioDropOptions&&<Modal title="导入多个音频文件" onClose={()=>setModal(null)}><p>{audioDropOptions.files.length} 个文件 · 检测曲速，保持放置方式与工程速度</p><button onClick={()=>applyAudioDrop('tracks')}>每个文件新建音频轨（同一位置）</button><button disabled={!audioDropOptions.trackId||project.tracks.find(t=>t.id===audioDropOptions.trackId)?.kind!=='audio'} onClick={()=>applyAudioDrop('sequence')}>在目标音频轨顺序排列</button></Modal>}
     {modal === 'region-chords' && renderChordEditor()}
-    {modal === 'audio-assist'  && <AudioAssistDialog key={editorDocumentKey} project={project} mode={audioTaskMode} directPreset={audioTarget?.preset} splitSelection={stemSelections.current.get(project.id)} selectedSource={audioTarget?{assetId:audioTarget.clip.assetId,name:audioTarget.clip.name,offsetSeconds:audioTarget.clip.offsetSeconds,durationSeconds:audioTarget.clip.durationSeconds,analysis:audioTarget.clip.analysis?.analysisPerformed !== false && audioTarget.clip.analysis ? {...audioTarget.clip.analysis, chords: regionChords(audioTarget.clip) ?? [], stems: audioTarget.clip.analysis.stems.filter(stem => stem.role === 'original')} : undefined,mode:audioTarget.mode}:undefined} onApply={audioTarget?applyTimelineAnalysis:applyAudioAssist} onClose={() => {setModal(null);setAudioTarget(undefined);}} />}
+    {modal === 'audio-assist'  && <AudioAssistDialog key={editorDocumentKey} project={project} mode={audioTaskMode} directPreset={audioTarget?.preset} splitSelection={stemSelections.current.get(project.id)} selectedSource={audioTarget?{assetId:audioTarget.clip.assetId,name:audioTarget.clip.name,offsetSeconds:audioTarget.clip.offsetSeconds,durationSeconds:audioTarget.clip.durationSeconds,analysis:audioTarget.clip.analysis?.analysisPerformed !== false && audioTarget.clip.analysis ? {...audioTarget.clip.analysis, chords: regionChords(audioTarget.clip) ?? [], stems: audioTarget.clip.analysis.stems.filter(stem => stem.role === 'original')} : undefined,mode:audioTarget.mode}:undefined} onApply={(workspace, assets, applyTempo, selection) => {
+        if (session.revision !== audioAssistRevision.current) throw new Error('工程已更改，请重新打开音频辅助。');
+        if (audioTarget) applyTimelineAnalysis(workspace, assets, applyTempo, selection);
+        else applyAudioAssist(workspace, assets, applyTempo, selection);
+      }} onClose={() => {setModal(null);setAudioTarget(undefined);}} />}
     {modal === 'sample-replace' && sampleReplacement && <Modal title="替换采样" onClose={() => { if (!sampleReplacing) { setModal(null); setSampleReplacement(undefined); } }}><div className="modal-body">{(() => { try { const inspected = inspectSampleReplacement(project, sampleReplacement); return <><p>目标：<strong>{inspected.targetLabel}</strong></p><p>音色：<strong>{inspected.instrument.name}</strong>。工程内引用：{inspected.references.trackDefaults} 条轨道默认音色、{inspected.references.noteOverrides} 个覆盖音符、{inspected.references.drumHits} 个鼓组子音符。</p><p>独立替换会为此目标创建独立音色；其他轨道、覆盖音符和共享鼓组保持原采样。</p><div className="button-row"><button className="primary" disabled={sampleReplacing} onClick={() => void locateSample(false)}>仅替换此目标（独立音色）…</button><button disabled={sampleReplacing} onClick={() => void locateSample(true)}>替换全工程该音色…</button></div><p role="status">{sampleReplacing ? '正在选择并检查采样…' : message.startsWith('采样替换未完成') ? message : '全工程替换会同时更新上述所有引用；请选择需要的范围。'}</p></>; } catch (error) { return <p role="alert">{String(error)}</p>; } })()}<button disabled={sampleReplacing} onClick={() => { setModal(null); setSampleReplacement(undefined); }}>取消</button></div></Modal>}
     {modal === 'unsaved' && <Modal title="未保存的修改" onClose={() => { void resolveProjectReplacement('cancel'); }}><div className="modal-body"><p>“{project.name}”有未保存的修改。切换工程前如何处理？</p><p role="status">{replacementSaving ? '正在保存…' : replacementError || '保存取消或失败时，会保留当前工程和恢复副本。'}</p><div className="button-row end"><button disabled={replacementSaving} onClick={() => void resolveProjectReplacement('cancel')}>取消</button><button disabled={replacementSaving} onClick={() => void resolveProjectReplacement('discard')}>不保存</button><button className="primary" disabled={replacementSaving} onClick={() => void resolveProjectReplacement('save')}>保存并继续</button></div></div></Modal>}
-    {modal === 'timing' && <Modal title="速度与拍号" wide onClose={() => setModal(null)}><TimingEditor project={project} contextKey={`${editorDocumentKey}`} onNumberPending={setNumberPending} meter={meterMap} tempo={tempoMap} playhead={playhead} onEdit={commit} onSeek={seek} /></Modal>}
-    {modal === 'flp-import' && (flpImport ? <FlpImportDialog key={flpImport.ticket} plan={flpImport.plan} onCancel={cancelFlpImport} onImport={(choices, acknowledged) => { void finishFlpImport(choices, acknowledged); }} /> : <Modal title="读取 FLP" onClose={cancelFlpImport}><div className="modal-body"><p>正在读取工程并核对可用采样…</p><div className="button-row end"><button onClick={cancelFlpImport}>取消</button></div></div></Modal>)}
-    {modal === 'settings' && <Modal title="设置" wide onClose={() => setModal(null)}><div className="settings-tabs"><button className={settingsTab === 'audio' ? 'active' : ''} onClick={() => setSettingsTab('audio')}>声音与资源</button><button className={settingsTab === 'keys' ? 'active' : ''} onClick={() => setSettingsTab('keys')}>操作与快捷键</button><button className={settingsTab === 'project' ? 'active' : ''} onClick={() => setSettingsTab('project')}>工程与保存</button>{internalAppearance && <button className={settingsTab === 'appearance' ? 'active' : ''} onClick={() => setSettingsTab('appearance')}>外观</button>}</div><div className="modal-body">
-      {settingsTab === 'audio' && <><p className="modal-intro">默认使用 Minecraft Java {PREVIEW_SAMPLE_BANK.gameVersion} 的 20 种官方原始采样，保留原始振幅，无需安装游戏或 Java。需要核对其他版本时，再加载下方本机资源。</p><Field label="试听方式（本机）"><select value={playbackMode} onChange={e => changePlaybackMode(e.target.value as PlaybackMode)}><option value="realtime">实时试听 · 编辑即时生效</option><option value="native-compare" disabled={!window.desktop}>原生离线对照 · 与 WAV 导出共用处理</option></select></Field><p className="field-hint">实时试听可在播放时编辑；原生离线对照用于核对目标版本，修改后需重新播放。切换方式会停止当前播放。</p><Field label="工程目标版本"><input readOnly value={project.audio.profileId} /></Field><p className="field-hint">下方选择并加载客户端资源后，工程会记录实际使用的版本；未通过实测的配置保持明确标记。</p><div className="research-notice"><Warning size={17} /><span>{PROFILE_STATUS[profile.status]}。{profile.measurementSummary ?? '版本元数据和原生混音不等同于游戏录音验收。'}</span></div><Field label="本机游戏实例"><select aria-label="Minecraft 实例" value={resourceRoot} onChange={e => { const r = roots.find(r => r.root === e.target.value); setResourceRoot(e.target.value); chooseResourceVersion(r?.versions[0] ?? '', r); }}><option value="">请选择实例</option>{roots.map(r => <option key={r.root} value={r.root}>{r.root}</option>)}</select></Field><div className="form-columns"><Field label="客户端版本"><select value={resourceVersion} onChange={e => chooseResourceVersion(e.target.value)}>{rootChoice?.versions.map(v => <option key={v}>{v}</option>)}</select></Field><Field label="资源索引"><select value={resourceIndex} onChange={e => setResourceIndex(e.target.value)}>{rootChoice?.indexes.map(i => <option key={i}>{i}</option>)}</select></Field></div><div className="button-row"><button onClick={() => void discover()} disabled={loadingResources}>重新查找</button><button onClick={() => void selectResourceDirectory()} disabled={loadingResources}>选择目录…</button><button className="primary" disabled={loadingResources || !resourceRoot} onClick={() => void loadResources()}>{loadingResources ? '正在加载…' : '加载所选资源'}</button></div><Field label="试听模式"><select value={project.audio.mode} onChange={e => commit('更改试听模式', p => { p.audio.mode = e.target.value as 'vanilla' | 'studio'; })}><option value="vanilla">游戏预览 · 应用距离衰减</option><option value="studio">完整试听 · 保留所有声音</option></select></Field><p className="field-hint">游戏预览以站立视角为基准，计算声音发送范围与距离衰减。实时试听和 Web WAV 保留实际音高，包括超音域；原生离线对照和原生 WAV 遵循目标游戏的音高限制。</p><label className="checkbox"><input type="checkbox" checked={project.audio.directional} onChange={e => commit('调整方向音频', p => { p.audio.directional = e.target.checked; })} /> 方向音频 / HRTF</label><p className="field-hint">{hrtfOptionHint(project)}</p><Field label="导出采样率"><select value={project.audio.sampleRate} onChange={e => commit('调整采样率', p => { p.audio.sampleRate = +e.target.value; })}>{[44100, 48000, 96000].map(n => <option key={n} value={n}>{n.toLocaleString()} Hz</option>)}</select></Field><p className="field-hint">高密度发声只提示风险，编辑器不会刻意丢音或模拟卡顿。结构生成规则仍待定。</p></>}
+    {modal === 'transpose-regions' && <RegionTransposeEditor project={project} ids={selectedRegions}
+      selection={focus==='piano'?{primaryId:selectedRegion,ids:selectedNotes,roll:multi}:undefined}
+      filter={instrumentFilter} close={()=>setModal(null)} apply={applyRegionTranspose} />}
+    {modal === 'repeat-notes' && <NoteRepeatEditor project={project} primaryId={selectedRegion} ids={selectedNotes}
+      editable={arrangementVisibility.editable} roll={multi} overviewCount={overview?.pattern.notes.length} close={()=>setModal(null)} apply={applyNoteRepeat}/>}
+    {modal === 'repeat-regions' && <RegionRepeatEditor project={project} ids={selectedRegions}
+      filter={instrumentFilter} close={()=>setModal(null)} apply={applyRegionRepeat} />}
+    {modal === 'join-regions' && <RegionJoinEditor project={project} ids={selectedRegions}
+      filter={instrumentFilter} close={()=>setModal(null)} apply={applyRegionJoin} />}
+    {(modal === 'unlink-source' || modal === 'expand-loop') && <RegionSourceEditor project={project} ids={selectedRegions}
+      mode={modal==='unlink-source'?'unlink':'expand'} filter={instrumentFilter} close={()=>setModal(null)} apply={applySourceEdit} />}
+    {modal === 'extract-voice' && <VoiceExtractEditor project={project} primaryId={selectedRegion} ids={selectedNotes}
+      editable={arrangementVisibility.editable} roll={multi} close={()=>setModal(null)} apply={applyVoiceExtract} />}
+    {modal === 'note-events' && <NoteEvents project={project} primaryId={selectedRegion} ids={selectedNotes}
+      editable={arrangementVisibility.editable} roll={multi} playhead={playhead} close={() => setModal(null)} locate={locateEvents} retime={applyEventTiming} />}
+    {modal === 'note-filter' && <NoteFilterEditor initial={filterStart} project={project} primaryId={selectedRegion} ids={selectedNotes}
+      editable={arrangementVisibility.editable} roll={multi} previous={restoreFilter} close={() => setModal(null)} apply={applyNoteFilter} />}
+    {modal === 'note-shape' && <NoteShapeEditor initial={shapeStart} project={project} playhead={Math.round(playhead)} primaryId={selectedRegion} ids={selectedNotes}
+      visible={arrangementVisibility.editable} roll={multi} close={() => setModal(null)} apply={applyNoteShape}
+      output={{native:previewBackendForProject(project,library,!!window.desktop,playbackMode).type==='native' && !!window.desktop,
+        stop,sounding:()=>engine.auditionActive,play:(source,preview)=>auditionTemporary(source,preview,'note-shape')}} />}
+    {modal === 'fishbone-preview' && track && <FishbonePreviewDialog project={project}
+      selection={{track,region,firstNote,multi,selectedNotes}} onClose={()=>setModal(null)}/>}
+    {modal === 'audition-phrase' && <PhraseAudition project={project} visible={arrangementVisibility.visible}
+      selection={focus==='piano' ? {kind:'notes',primaryId:selectedRegion,ids:selectedNotes,roll:multi} :
+        {kind:'clips',regions:selectedRegions,audio:selectedAudioClips}}
+      native={previewBackendForProject(project,library,!!window.desktop,playbackMode).type==='native' && !!window.desktop}
+      close={()=>setModal(null)} stop={stop} sounding={()=>engine.auditionActive}
+      play={(source,preview)=>auditionTemporary(source,preview,'audition-phrase')}/>}
+    {modal === 'drum-steps' && <DrumStepEditor project={project} regionIds={selectedRegions} visible={arrangementVisibility.editable} playhead={playhead}
+      close={() => setModal(null)} stop={stop} listen={previewDrumSteps} apply={applyDrumSteps} />}
+    {modal === 'range-edit' && <TimeRangeEditor project={project} playhead={playhead} onApply={commitRangeEdit} close={() => setModal(null)} />}
+    {modal === 'timing' && <Modal title="速度与拍号" wide onClose={() => setModal(null)}><TimingEditor project={project} contextKey={`${editorDocumentKey}:${revision}`} onNumberPending={setNumberPending} meter={meterMap} tempo={tempoMap} playhead={playhead}
+      onEdit={(label, change) => {
+        if (revision !== session.revision) { setMessage('工程已更改，请重新确认速度或拍号修改。'); return false; }
+        commit(label, change);
+      }} onSeek={seek} /></Modal>}
+    {modal==='nbs-grid' && nbsImport && <NbsGridDialog key={nbsImport.token} name={nbsImport.file.name}
+      header={nbsImport.header} close={closeNbsGrid} apply={applyNbsGrid}/>}
+    {modal === 'flp-import' && (flpImport ? <FlpImportDialog key={flpImport.ticket} plan={flpImport.plan} onCancel={cancelFlpImport} onImport={finishFlpImport} /> : <Modal title="读取 FLP" onClose={cancelFlpImport}><div className="modal-body"><p>正在读取工程并核对可用采样…</p><div className="button-row end"><button onClick={cancelFlpImport}>取消</button></div></div></Modal>)}
+    {modal==='search-track'&&<TrackSearch project={project} filter={instrumentFilter} selected={selectedTrack}
+      close={()=>setModal(null)} choose={selectFoundTrack}/>}
+    {modal==='commands'&&<CommandPalette menus={menus} initialQuery={commandExample} recording={recording} close={()=>setModal(null)} run={(cmd,target)=>{
+      setModal(null);
+      if(target?.command==='note-shape') openNoteShape(target.start);
+      else if(target?.command==='note-filter') openNoteFilter(target.kind);
+      else commands.current[cmd]?.();
+    }}/>}
+    {modal === 'settings' && <Modal title="设置" wide onClose={() => setModal(null)}><div className="settings-tabs"><button className={settingsTab === 'audio' ? 'active' : ''} onClick={() => setSettingsTab('audio')}>声音与资源</button><button className={settingsTab === 'keys' ? 'active' : ''} onClick={() => setSettingsTab('keys')}>操作与快捷键</button><button className={settingsTab === 'project' ? 'active' : ''} onClick={() => setSettingsTab('project')}>工程与保存</button>{window.desktop?.agent&&<button className={settingsTab==='agent'?'active':''} onClick={()=>setSettingsTab('agent')}>Agent 与音源</button>}<button className={settingsTab === 'appearance' ? 'active' : ''} onClick={() => setSettingsTab('appearance')}>外观</button></div><div className="modal-body">
+      {settingsTab === 'audio' && <><Field label="试听方式（本机）"><select value={playbackMode} onChange={e => changePlaybackMode(e.target.value as PlaybackMode)}><option value="realtime">实时试听</option><option value="native-compare" disabled={!window.desktop}>原生离线对照</option></select></Field><Field label="工程目标版本"><input readOnly value={project.audio.profileId} /></Field><div className="research-notice" title={profile.measurementSummary}><Warning size={17} /><span>{PROFILE_STATUS[profile.status]}</span></div><Field label="本机游戏实例"><select aria-label="Minecraft 实例" value={resourceRoot} onChange={e => { const r = roots.find(r => r.root === e.target.value); setResourceRoot(e.target.value); chooseResourceVersion(r?.versions[0] ?? '', r); }}><option value="">请选择实例</option>{roots.map(r => <option key={r.root} value={r.root}>{r.root}</option>)}</select></Field><div className="form-columns"><Field label="客户端版本"><select value={resourceVersion} onChange={e => chooseResourceVersion(e.target.value)}>{rootChoice?.versions.map(v => <option key={v}>{v}</option>)}</select></Field><Field label="资源索引"><select value={resourceIndex} onChange={e => setResourceIndex(e.target.value)}>{rootChoice?.indexes.map(i => <option key={i}>{i}</option>)}</select></Field></div><div className="button-row"><button onClick={() => void discover()} disabled={loadingResources}>重新查找</button><button onClick={() => void selectResourceDirectory()} disabled={loadingResources}>选择目录…</button><button className="primary" disabled={loadingResources || !resourceRoot} onClick={() => void loadResources()}>{loadingResources ? '正在加载…' : '加载所选资源'}</button></div><Field label="试听模式"><select value={project.audio.mode} onChange={e => commit('更改试听模式', p => { p.audio.mode = e.target.value as 'vanilla' | 'studio'; })}><option value="vanilla">游戏预览</option><option value="studio">完整试听</option></select></Field><label className="checkbox" title={hrtfOptionHint(project)}><input type="checkbox" checked={project.audio.directional} onChange={e => commit('调整方向音频', p => { p.audio.directional = e.target.checked; })} /> 方向音频 / HRTF</label><Field label="导出采样率"><select value={project.audio.sampleRate} onChange={e => commit('调整采样率', p => { p.audio.sampleRate = +e.target.value; })}>{[44100, 48000, 96000].map(n => <option key={n} value={n}>{n.toLocaleString()} Hz</option>)}</select></Field></>}
+      {settingsTab==='agent'&&window.desktop?.agent&&<AgentSettings savedProject={!!filePath} activityStore={activity} api={window.desktop.agent} state={agent.state} update={agent.update} project={project} track={track} engine={engine} message={setMessage} execute={(cmd,args)=>{if(runEditCommand(cmd,args)?.diffSummary.changed)setMessage(registry.get(cmd).title);}}/>}
       {settingsTab === 'keys' && <ShortcutSettings preset={preferences.preset} shortcuts={preferences.shortcuts} platform={shortcutPlatform} onChange={settings => setPrefs(settings)} />}
-      {internalAppearance && settingsTab === 'appearance' && <Suspense fallback={null}><internalAppearance.Settings appearance={appearance} nativeAvailable={nativeGlassAvailable} quality={preferences.glassQuality} onQualityChange={glassQuality => setPrefs({ glassQuality })} onChange={appearance => setPrefs({ appearance })} /></Suspense>}
-      {settingsTab === 'project' && <><Field label="作者"><CommitTextInput aria-label="作者" value={project.author} contextKey={`${editorDocumentKey}:author`} onPendingChange={pending => setNumberPending('project-author', pending)} onCommit={value => commit('修改作者', p => { p.author = value; })} /></Field><Field label="说明"><CommitTextInput multiline aria-label="工程说明" value={project.description} contextKey={`${editorDocumentKey}:description`} onPendingChange={pending => setNumberPending('description', pending)} onCommit={value => commit('修改工程说明', p => { p.description = value; })} /></Field><label className="checkbox"><input type="checkbox" checked={portable} onChange={e => setPortable(e.target.checked)} /> 保存时嵌入本曲使用的采样（分享前确认素材授权）</label><p className="modal-intro">NBSX 保留完整音乐数据、MIDI 来源信息、片段和单音符属性。嵌入游戏或第三方采样的工程须按素材授权分享。音符长度始终保留，不会截断原版采样。</p><p className="field-hint">有修改时每 30 秒写入恢复副本。桌面保存前保留旧版备份，最多 30 份。游戏安装目录只读。</p><div className="button-row"><button onClick={() => void save(true)}>另存为 NBSX 工程…</button>{project.midi && <button onClick={() => void saveOriginalMidi()}>另存原始 MIDI…</button>}</div></>}
+      {settingsTab === 'appearance' && <LiquidGlassAppearance appearance={preferences.appearance} quality={preferences.glassQuality} onQualityChange={glassQuality => setPrefs({ glassQuality })} onChange={appearance => setPrefs({ appearance })} />}
+      {settingsTab === 'project' && <><Field label="作者"><CommitTextInput aria-label="作者" value={project.author} contextKey={`${editorDocumentKey}:author`} onPendingChange={pending => setNumberPending('project-author', pending)} onCommit={value => !!runEditCommand('project.setMeta',{author:value},'修改作者')} /></Field><Field label="说明"><CommitTextInput multiline aria-label="工程说明" value={project.description} contextKey={`${editorDocumentKey}:description`} onPendingChange={pending => setNumberPending('description', pending)} onCommit={value => !!runEditCommand('project.setMeta',{description:value},'修改工程说明')} /></Field><label className="checkbox" title="分享前请确认采样授权"><input type="checkbox" checked={portable} onChange={e => setPortable(e.target.checked)} /> 保存时嵌入采样</label><div className="button-row"><button onClick={() => void save(true)}>另存为 NBSX 工程…</button>{project.midi && <button onClick={() => void saveOriginalMidi()}>另存原始 MIDI…</button>}</div></>}
     </div></Modal>}
-    {modal === 'drum-presets' && track && <DrumPresetDialog project={project} trackId={track.id}
-      onStop={() => engine.stop()}
+    {modal === 'drum-presets' && drumPresetTrackId && <DrumPresetDialog project={project} trackId={drumPresetTrackId} revision={revision}
+      target={drumEditor?.target} loaded={id=>!!engine.bufferFor(id)}
+      onStop={() => { drumPreview.current++; engine.stop(); }}
       onClose={() => { engine.stop(); setModal(null); }}
-      onAudition={async preview => { try { await ensurePreviewSamples(); await engine.auditionProject(preview); } catch (error) { setMessage(String(error)); throw error; } }}
-      onApply={(presets, presetId) => {
-        const next = produce(projectRef.current, draft => { draft.drumPresets = presets; const target = draft.tracks.find(item => item.id === track.id); if (target) target.drumPresetId = presetId; });
+      onAudition={async preview => {
+        const request = ++drumPreview.current;
+        engine.stop();
+        await ensurePreviewSamples();
+        if (request === drumPreview.current) await engine.auditionProject(preview);
+      }}
+      onApply={(presets, presetId, baseRevision) => {
+        if (session.revision !== baseRevision) throw new Error('工程已更改，请重新打开鼓组映射。');
+        const change = (draft: Project) => {
+          draft.drumPresets = presets;
+          draft.tracks.find(item => item.id === drumPresetTrackId)!.drumPresetId = presetId;
+        };
+        const next = produce(projectRef.current, change);
         validateProject(next);
-        commit('修改鼓组映射', draft => { draft.drumPresets = presets; const target = draft.tracks.find(item => item.id === track.id); if (target) target.drumPresetId = presetId; });
-        engine.stop(); setModal(null); setMessage('鼓组映射已应用 · 可撤销；共享预设更新所有引用轨道');
+        commit('修改鼓组映射', change);
+        engine.stop(); setModal(null); setMessage('鼓组映射已应用 · 可撤销');
       }} />}
     {modal === 'export' && <Modal title="导出" onClose={() => { if (!busy) setModal(null); }}><div className="modal-body">
       <p className="modal-intro">选择格式后直接导出，完整数据保留在 NBSX 工程中。</p>
       {project.tracks.some(track => track.drumPresetId) && <p className="field-hint">鼓组轨道的 MIDI、NBS 和 WAV 均导出实际映射子音符（含延迟）；源触发与共享预设保留在 NBSX。“另存原始 MIDI”保持导入原件。</p>}
       <div className="export-formats">{(['nbs', 'mid', 'wav'] as const).map(format => <button key={format} className={exportFormat === format ? 'active' : ''} onClick={() => changeExportOptions({ format })}><strong>{format.toUpperCase()}</strong><small>{format === 'nbs' ? 'Note Block Studio' : format === 'mid' ? '标准 MIDI' : '立体声音频'}</small></button>)}</div>
-      {exportFormat === 'nbs' && <>
+      {exportFormat === 'mid' && hasMutedNotes(project) && <p className="form-tip">标准 MIDI 不保存音符静音，导出时保留原力度。NBS 和 WAV 按试听结果排除静音音符。</p>}
+      {exportFormat === 'mid' && project.regions.some(r=>r.muted) && <p className="form-tip">标准 MIDI 会保留静音片段的音符，不保存其静音状态。导出 NBS 或 WAV 可按试听结果排除这些片段。</p>}
+        {exportFormat === 'nbs' && <>
         <div className="form-columns">
           <Field label="NBS 版本"><select aria-label="NBS 导出版本" value={nbsVersion} onChange={e => changeExportOptions({ nbsVersion: +e.target.value as 4 | 5 | 6 })}><option value="4">v4 · 广泛兼容</option><option value="5">v5 · 自定义乐器</option><option value="6">v6 · 新版乐器</option></select></Field>
           <Field label="TPS 换算预设"><select aria-label="NBS TPS 换算预设" value={nbsTempoPreset} onChange={e => changeExportOptions({ nbsTempoPreset: e.target.value as NbsTempoPreset })}><option value="bpm-7.5">BPM ÷ 7.5 · 150 BPM → 20 TPS</option><option value="bpm-5">BPM ÷ 5 · 100 BPM → 20 TPS</option></select></Field>
         </div>
         <p className="field-hint"><output aria-label="NBS 自动 TPS">{nbsTiming ? `${nbsTiming.bpm} BPM ÷ ${nbsTempoPreset === 'bpm-7.5' ? '7.5' : '5'} = ${nbsTiming.ticksPerSecond} TPS` : nbsTimingIssue}</output><br />每四分拍 {nbsTempoPreset === 'bpm-7.5' ? 8 : 12} tick，音符位置按 MIDI 刻度直接换算；不足一格时按 NBS 规则向前取整。起始 TPS 按文件格式保留两位小数。{project.tempos.length > 1 && '变速段使用 Tempo Changer，接收端需支持此功能。'}</p>
+        {project.tracks.some(track => track.delay?.enabled) && <>
+          <label className="checkbox">
+            <input type="checkbox" checked={nbsEchoLayers} disabled={busy}
+              onChange={event => changeExportOptions({ nbsEchoLayers: event.target.checked })} />
+            分层导出回声
+          </label>
+          {nbsEchoLayers && <p className="field-hint">每轨按干声、回声 1、回声 2… 分层，同格重叠另加层。保留实际音量与声像。重新导入时可勾选「保留原始分层」。</p>}
+        </>}
       </>}
-      {exportFormat === 'wav' && <><label className="checkbox"><input type="checkbox" checked={nativeAudio} onChange={e => changeExportOptions({ nativeAudio: e.target.checked })} /> 使用已加载版本的原生 OpenAL 离线混音</label><p className="field-hint">{library?.nativeLibrary ? '原生混音可用，游戏录音对照仍未完成。' : '原生音频库不可用；取消上方选项后可明确选择 Web Audio 近似导出。'}</p><p className="field-hint">原生混音遵循目标游戏的音高限制；取消上方选项后，Web WAV 将保留实际音高，包括超音域。</p></>}
+      {exportFormat === 'wav' && <><label className="checkbox"><input type="checkbox" checked={exportContext.nativeAudio} disabled={!!nativeIssue} onChange={e => changeExportOptions({ nativeAudio: e.target.checked })} /> 使用已加载版本的原生 OpenAL 离线混音</label><p className="field-hint">{exportContext.nativeAudio ? '将使用原生 OpenAL 混音，音高遵循目标游戏的限制。' : '将使用 Web Audio 导出立体声 WAV，保留实际音高。'}{nativeIssue}</p></>}
       {currentExportError && <div className="export-report" role="alert"><strong><Warning size={15} /> 导出失败</strong><p className="error">{currentExportError}</p></div>}
       {!!exportIssues.length && <div className="export-report"><strong><Warning size={15} /> 导出转换提示</strong>{exportIssues.map((d, i) => <p className={d.severity} key={i}>{d.message}</p>)}</div>}
       <div className="button-row end"><button className="primary" disabled={busy} onClick={() => void finishExport()}>{busy ? exportSaving.current ? '正在保存…' : exportFormat === 'wav' ? '正在渲染…' : '正在导出…' : '导出文件…'}</button></div>
     </div></Modal>}
-    {modal === 'help' && <Modal title="操作与工程提示" wide onClose={() => setModal(null)}><div className="modal-body"><p className="modal-intro">{APP_NAME} {APP_VERSION} · 独立音符盒编曲编辑器</p><p className="field-hint">非官方 Minecraft 产品，未经 Mojang 或 Microsoft 认可，也不与其关联。游戏素材的权利归相应权利人所有。代码许可与用户作品的权利分别适用。</p><div className="help-grid"><p><b>绘制与选择</b><br />左键绘制 / 拖动，右键擦除<br />Ctrl / Cmd 拖框替换，Shift 追加选择</p><p><b>导航与缩放</b><br />滚轮上下滚动，Shift 滚轮左右滚动<br />Ctrl / Cmd 滚轮横向缩放，配合 Shift 纵向缩放<br />标题栏横向／纵向滑杆，点击轴名恢复默认<br />按住编曲时间尺拖动定位</p><p><b>编辑</b><br />Ctrl+C / X / V 复制、剪切、粘贴当前区域所选<br />编曲区操作片段，钢琴区操作音符；Delete 删除<br />上下方向键移调，Shift 以八度移调<br />左右方向键按网格移动，Shift 按四分拍移动<br />关闭吸附时左右键移动 1 tick</p><p><b>片段与循环</b><br />空白拖框，Shift 点击增减片段选择<br />拖动选区整组移动；独立复制后各自编辑<br />单选后调整范围，循环须单独启用</p></div><div className="diagnostic-list"><h3>工程提示</h3>{diagnostics.length ? diagnostics.map((d, i) => <p className={d.severity} key={i}><span>{d.severity === 'warning' ? '△' : '·'}</span>{d.message}</p>) : <p>当前没有工程警告。</p>}</div><p className="field-hint">拖入 MIDI、NBS、FLP 或 NBSX 文件即可打开。FL / Logic / NBS 基础快捷键可以在设置中修改。</p></div></Modal>}
+    {modal === 'community' && <CommunityDialog onClose={() => setModal(null)} />}
+    {modal === 'help' && <Modal title="操作与工程提示" wide onClose={() => setModal(null)}><div className="modal-body"><p className="modal-intro">{APP_NAME} {APP_VERSION} · 独立音符盒编曲编辑器</p><p className="field-hint">非官方 Minecraft 产品，未经 Mojang 或 Microsoft 认可，也不与其关联。游戏素材的权利归相应权利人所有。代码许可与用户作品的权利分别适用。</p>
+      <EditingGuide piano={focus==='piano'}
+        paletteKey={displayShortcut(bindings['command-palette'],shortcutPlatform)}
+        trackKey={displayShortcut(bindings['search-track'],shortcutPlatform)}
+        find={term=>{setCommandExample(term);setModal('commands');}}/>
+      <div className="help-grid"><p><b>绘制与选择</b><br />左键绘制 / 拖动，右键擦除<br />Ctrl / Cmd 拖框替换，Shift 追加选择</p><p><b>导航与缩放</b><br />滚轮上下滚动，Shift 滚轮左右滚动<br />Ctrl / Cmd 滚轮横向缩放，配合 Shift 纵向缩放<br />标题栏横向／纵向滑杆，点击轴名恢复默认<br />按住编曲时间尺拖动定位</p><p><b>编辑</b><br />Ctrl / Cmd + C、X、V 复制、剪切、粘贴当前区域所选<br />编曲区操作片段，钢琴区操作音符；Delete 删除<br />多片段粘贴：在标尺点播放头，按写入片段合并音符。保留分轨请在编曲区复制。<br />上下方向键移调，Shift 以八度移调<br />左右方向键按网格移动，Shift 按四分拍移动<br />关闭吸附时左右键移动 1 tick</p><p><b>片段与循环</b><br />空白拖框，Shift 点击增减片段选择<br />选好 MIDI 片段后按 Ctrl / Cmd + Enter 进入卷帘<br />拖动选区整组移动；独立复制后各自编辑<br />标尺上半部拖出循环，编辑 → 编排循环区段可全轨复制插入、移动、留白或合拢</p></div><div className="diagnostic-list"><h3>工程提示</h3>{diagnostics.length ? diagnostics.map((d, i) => <p className={d.severity} key={i}><span>{d.severity === 'warning' ? '△' : '·'}</span>{d.message}</p>) : <p>当前没有工程警告。</p>}</div>{diagnostics.some(d=>d.code==='pitch-range'||d.code==='nbs-key-range') && <p className="field-hint">旋律音符：在钢琴卷帘打开「编辑 → 按条件选择音符 → 超出原版音域」，可单独找 NBS 键位越界。鼓组和回声请检查映射与效果器。</p>}<p className="field-hint">拖入 MIDI、NBS、FLP 或 NBSX 文件即可打开。FL / Logic / NBS 基础快捷键可以在设置中修改。</p></div></Modal>}
     {modal === 'recovery' && recovery && <Modal title="发现恢复副本" onClose={() => setModal(null)}><div className="modal-body"><p>发现上次编辑留下的自动保存工程。载入后请另行保存。</p><div className="button-row end"><button onClick={() => void discardRecovery()}>丢弃恢复副本</button><button onClick={() => setModal(null)}>稍后处理</button><button className="primary" onClick={restoreRecovery}>载入恢复副本</button></div></div></Modal>}
   </div>;
 }

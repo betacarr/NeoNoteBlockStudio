@@ -1,0 +1,8 @@
+.event-messages h3 { margin:0; font-size:13px; font-weight:600; }
+.event-messages h3 span { margin-left:8px; color:var(--fg-secondary); font-size:11px; font-weight:normal; }
+.event-messages .event-tools label { display:flex; align-items:center; gap:5px; }
+.event-messages .event-tools input[type=checkbox] { width:14px; height:14px; }
+.event-messages .event-cols { grid-template-columns: minmax(74px,1fr) 40px minmax(94px,2fr) minmax(134px,2fr) minmax(70px,1fr) 65px; }
+.event-messages .event-window { height:clamp(120px,30dvh,240px); }
+.event-messages .event-detail { overflow-wrap:anywhere; }
+.event-messages .needs-guard { color:var(--state-warning); }

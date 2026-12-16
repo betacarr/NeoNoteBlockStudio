@@ -35,7 +35,6 @@ export function ShortcutSettings({ preset, shortcuts, platform, onChange }: Sett
   }
   const appliedValid = inspectShortcuts(preset, shortcuts, platform).valid;
   return <section className="shortcut-settings" aria-label="快捷键配置">
-    <p className="modal-intro">默认使用 FL 风格。左键绘制与拖动、右键擦除；Shift 在空白处框选。修改后点击“应用快捷键”，检查通过后才会生效。</p>
     <label className="field"><span>基础预设</span><select aria-label="快捷键基础预设" value={draft.preset} onChange={e => change({ preset: e.target.value as ShortcutPreset, shortcuts: {} })}><option value="fl">FL 风格</option><option value="logic">Logic 风格</option><option value="nbs">NBS 风格</option></select></label>
     <div className="shortcut-list">{Object.entries(SHORTCUT_COMMANDS).map(([command, label]) => {
       const issues = checked.issues.filter(issue => issue.commands.includes(command));
@@ -47,8 +46,6 @@ export function ShortcutSettings({ preset, shortcuts, platform, onChange }: Sett
     {notice && <p className="shortcut-notice" role="status">{notice}</p>}
     <div className="button-row shortcut-actions"><button className="primary" disabled={!dirty || !checked.valid} onClick={() => { const config = createShortcutConfig(draft, platform); onChange({ preset: config.preset, shortcuts: config.shortcuts }); setNotice('快捷键已应用。'); setImportError(''); }}>应用快捷键</button><button disabled={!dirty} onClick={() => { change({ preset, shortcuts }); }}>撤销更改</button><button onClick={() => change({ preset: draft.preset, shortcuts: {} })}>恢复预设</button></div>
     <div className="button-row shortcut-actions"><button onClick={() => fileInput.current?.click()}>导入快捷键配置…</button><button disabled={!appliedValid} onClick={() => void exportFile()}>导出已应用配置</button><input ref={fileInput} className="shortcut-file-input" type="file" accept=".json,application/json" aria-label="导入快捷键配置文件" onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; void importFile(file); }} /></div>
-    <p className="field-hint">格式示例：Ctrl+B、Ctrl+Shift+Z、Space；留空可停用该命令的额外绑定。Space / Shift+Space 固定用于全局播放 / 暂停，在输入框、按钮和弹窗中同样生效，不会代替点击；清空播放快捷键也不会关闭这两个全局按键。配置中的 Ctrl / Cmd / Mod 都表示主命令键：macOS 为 Command，Windows / Linux 为 Ctrl。macOS 物理 Control 不触发编辑器命令。</p>
-    <p className="field-hint">macOS 的 FL / NBS 量化预设为 Alt+Q，避开系统 Command+Q。电脑键盘演奏或录入时，音符键优先，相关单字母编辑快捷键暂不生效。输入文字时不触发音符编辑。</p>
     <details className="shortcut-fixed"><summary>固定快捷键与系统保留键</summary><p>这些按键不随预设或导入文件改变；冲突配置不能应用。</p><dl>{fixedShortcuts(platform).filter(item => item.bindings.length).map(item => <div key={item.command}><dt>{item.label}</dt><dd>{item.bindings.map(binding => displayShortcut(binding, platform)).join(' / ')}</dd></div>)}</dl></details>
   </section>;
 }

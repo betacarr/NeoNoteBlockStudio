@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { strToU8, zipSync } from 'fflate';
 import { applyGlobalChordsToMidi, applyMidiRegionChords, deleteGlobalChord, editChordGroup, insertGlobalChord, midiRegionChords, renameGlobalChord } from '../src/core/chord-track';
 import { openNbsx, saveNbsx } from '../src/core/container';
 import { trimRegion } from '../src/core/editor-interaction';
@@ -105,6 +106,20 @@ describe('manual global chords', () => {
 });
 
 describe('global chord group edits', () => {
+  it('migrates both the clipped view and its source when an earlier file stored fractional chord ticks', () => {
+    const { project, region } = fixture();
+    region.chords = [{ name: 'C', start: .4, end: 480.6 }];
+    project.chordTrack = [{ name: '和弦组', start: 1.3, end: 479.8, chords: [{ name: 'C', start: 1.3, end: 479.8 }],
+      trimSource: { start: .4, end: 480.6, chords: [{ name: 'C', start: .4, end: 480.6 }] } }];
+    expect(() => saveNbsx(project)).toThrow('和弦');
+    const reopened = openNbsx(zipSync({ 'project.json': strToU8(JSON.stringify(project)) }));
+    expect(reopened.regions[0].chords).toEqual([{ name: 'C', start: 0, end: 481 }]);
+    expect(reopened.chordTrack?.[0].chords).toEqual([{ name: 'C', start: 1, end: 480 }]);
+    editChordGroup(reopened, 1, 'trim-start', 0);
+    editChordGroup(reopened, 0, 'trim-end', 481);
+    expect(reopened.chordTrack?.[0].chords).toEqual([{ name: 'C', start: 0, end: 481 }]);
+  });
+
   it('restores trimmed chords after save and move, including the edited name of a boundary chord', () => {
     const { project, region } = fixture();
     region.chords = [{ name: 'C', start: 0, end: 480 }, { name: 'Am/C', start: 480, end: 960 }, { name: 'F', start: 960, end: 1920 }];

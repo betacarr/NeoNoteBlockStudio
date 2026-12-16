@@ -15,17 +15,54 @@ const { createDemo, saveNbsx, openNbsx } = await import(pathToFileURL(helper).hr
 const fixture = saveNbsx(createDemo());
 const target = path.join(root, 'desktop-roundtrip.nbsx');
 const launchEnvironment = { ...process.env, NBSX_TEST_USER_DATA: profile };
-if (!packaged) launchEnvironment.NBSX_DEV_URL = 'http://127.0.0.1:5173/'; else delete launchEnvironment.NBSX_DEV_URL;
+const dev = !packaged && !process.argv.includes('--built');
+const cold = process.argv.includes('--cold');
+assert(!cold || dev, '--cold requires the Vite renderer');
 delete launchEnvironment.ELECTRON_RUN_AS_NODE;
-const desktop = await electron.launch({ ...(packaged ? { executablePath: packaged } : {}), args: [...(packaged ? [] : ['.']), '--mute-audio', `--user-data-dir=${profile}`], env: launchEnvironment });
+let desktop, server;
 const errors = [];
 const report = { status: 'running', packaged: !!packaged, profile, root, nodePid: process.pid, rendererErrors: errors, startedAt: new Date().toISOString() };
 try {
-  const page = await desktop.firstWindow();
+  const start = performance.now();
+  const elapsed = () => Math.round(performance.now() - start);
+  const remaining = () => Math.max(1, 30000 - elapsed());
+  if (cold) {
+    const { createServer } = await import('vite');
+    server = await createServer({ cacheDir: path.join(root, 'vite-cache') });
+    await server.listen();
+    report.listeningMs = elapsed();
+  }
+  if (dev) launchEnvironment.NBSX_DEV_URL = server?.resolvedUrls.local[0] ?? 'http://127.0.0.1:5173/';
+  else delete launchEnvironment.NBSX_DEV_URL;
+  desktop = await electron.launch({ ...(packaged ? { executablePath: packaged } : {}), args: [...(packaged ? [] : ['.']), '--mute-audio', `--user-data-dir=${profile}`], env: launchEnvironment, timeout: remaining() });
+  const page = await desktop.firstWindow({ timeout: remaining() });
+  report.firstWindowMs = elapsed();
+  page.on('pageerror', error => errors.push(error.message));
   assert.equal(await desktop.evaluate(({ app }) => app.getPath('userData')), profile);
   assert.equal(await desktop.evaluate(({ app }) => app.isPackaged), !!packaged);
-  page.on('pageerror', error => errors.push(error.message));
-  await page.waitForFunction(() => document.querySelectorAll('.sample-dot.loaded').length >= 16, { timeout: 45000 });
+  await page.getByRole('main', { name: '工程管理' }).waitFor({ timeout: remaining() });
+  report.rendererUrl = page.url();
+  if (dev) assert.equal(page.url(), launchEnvironment.NBSX_DEV_URL);
+  const expected = cold ? JSON.parse(await readFile('third_party/minecraft-samples/manifest.json', 'utf8')).samples.length : 16;
+  await page.waitForFunction(count => document.querySelectorAll('.sample-dot.loaded').length >= count, expected, { timeout: remaining() });
+  report.readyMs = elapsed();
+  assert(report.readyMs <= 30000, `Startup exceeded 30s (${report.readyMs}ms)`);
+  if (cold) {
+    // Exercise the live HMR pipeline without writing into the user's source tree.
+    const css = path.resolve('src/ui/Workspace.css');
+    const watched = server.watcher.getWatched();
+    assert(watched[path.dirname(css)]?.includes(path.basename(css)), 'Workspace.css is not watched');
+    assert(watched[path.join(server.config.publicDir, 'sounds')]?.includes('harp.ogg'), 'Public samples are not watched');
+    assert(!watched[profile], 'Vite is watching the Electron profile');
+    const updated = page.waitForResponse(response => response.url().includes('Workspace.css?t=') && response.ok());
+    server.watcher.emit('change', css);
+    await updated;
+    report.hmr = 'passed';
+  }
+  if (process.platform !== 'darwin') assert.equal(await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMenuBarVisible()), false);
+  await page.getByRole('button', { name: '新建工程', exact: true }).click();
+  await page.getByRole('menuitem', { name: '帮助', exact: true }).click();
+  await page.getByRole('menuitem', { name: '打开示例工程 · 欢乐颂' }).click();
   assert.equal(await page.title(), '欢乐颂 · 示例 — NeoNBS');
   report.initialTitle = await page.title();
   await desktop.evaluate(({ dialog }, filename) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: filename }); }, target);
@@ -38,6 +75,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('.position strong').textContent.includes('1.1.00'));
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'play'));
   await page.getByRole('button', { name: '播放', exact: true }).first().waitFor();
+  await page.getByTestId('region').first().click({position:{x:25,y:15}});
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'duplicate'));
   await page.waitForFunction(() => document.querySelectorAll('[data-testid=region]').length === 4);
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'undo'));
@@ -107,7 +145,8 @@ try {
 } catch (error) {
   report.status = 'failed'; report.error = error.stack ?? String(error); throw error;
 } finally {
-  await desktop.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) window.destroy(); }).catch(() => {});
-  await desktop.close();
+  await desktop?.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) window.destroy(); }).catch(() => {});
+  await desktop?.close();
+  await server?.close();
   report.finishedAt = new Date().toISOString(); await writeFile(path.join(root, 'report.json'), JSON.stringify(report, null, 2));
 }

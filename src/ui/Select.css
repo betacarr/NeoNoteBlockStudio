@@ -1,0 +1,75 @@
+/* Both the control and its popup opt into Chromium's in-page select.
+   The browser retains selection, type-ahead, focus and accessible names. */
+@supports (appearance: base-select) {
+  select, select::picker(select) { appearance: base-select; }
+
+  select {
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  select:enabled { cursor: pointer; }
+  .studio select:enabled:is(:hover, :open) {
+    border-color: var(--border-strong);
+    background-color: var(--glass-control-hover);
+  }
+  select:disabled { color: var(--fg-muted); }
+  select::picker-icon { color: var(--fg-secondary); }
+  select:open::picker-icon { rotate: 180deg; }
+
+  select::picker(select) {
+    margin-block: 4px;
+    min-inline-size: min(max(164px, anchor-size(width)), 90vw);
+    max-inline-size: min(max(320px, anchor-size(width)), 90vw);
+    max-block-size: min(390px, 60vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--fg-muted) transparent;
+    padding: 4px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-card);
+    background: var(--glass-float);
+    backdrop-filter: blur(var(--glass-blur-float));
+    box-shadow: inset 0 1px 0 var(--glass-highlight), 0 12px 32px color-mix(in srgb, var(--bg-canvas) 64%, transparent);
+    color: var(--fg-primary);
+    font: inherit;
+    font-size: 12px;
+    text-align: start;
+  }
+  select option {
+    min-height: 27px;
+    padding: 4px 9px;
+    gap: 8px;
+    border-radius: var(--radius-control);
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  select option:enabled { cursor: pointer; }
+  select option::checkmark { order: 1; margin-inline-start: auto; color: var(--accent); }
+  select option:checked { background: var(--glass-active); }
+  select option:enabled:not(:checked):is(:hover, :focus-visible) { background: var(--glass-control-hover); }
+  select option:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: -1px; }
+  select option:disabled { color: var(--fg-muted); }
+
+  body:has(.studio[data-glass-mode="solid"]) select::picker(select) {
+    background: var(--bg-well);
+    backdrop-filter: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    select::picker-icon { transition: rotate 100ms ease-out; }
+    select:open::picker(select) { animation: menu-enter 100ms ease-out; }
+  }
+  @media (forced-colors: active) {
+    select::picker(select) { box-shadow: none; backdrop-filter: none; }
+    select option:enabled:is(:checked, :focus-visible, :hover) {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
+    select option::checkmark { color: currentColor; }
+    select:disabled, select option:disabled { color: GrayText; }
+  }
+}

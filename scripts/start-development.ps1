@@ -6,7 +6,7 @@ $profilePath = Join-Path $workspaceRoot '.local\development-profile'
 foreach ($requiredPath in @($electronPath, (Join-Path $workspaceRoot 'dist\index.html'), (Join-Path $workspaceRoot 'dist-electron\main.cjs'))) {
     if (!(Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
         Add-Type -AssemblyName PresentationFramework
-        [System.Windows.MessageBox]::Show('The local development build is missing. Run npm run build in the NeoNBS workspace.', 'NeoNBS development build') | Out-Null
+        [System.Windows.MessageBox]::Show("The local development build is missing. Run npm run build in $workspaceRoot, then open this shortcut again.", 'NeoNBS development build') | Out-Null
         exit 1
     }
 }

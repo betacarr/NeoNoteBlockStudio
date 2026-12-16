@@ -296,3 +296,4 @@ export function registerAudioModelDownloads(ipc: IpcMain, cacheRoot: string, all
   downloader.dispose = () => { stop(); owners.clear(); for (const channel of ['audio-model:status', 'audio-model:download', 'audio-model:cancel']) ipc.removeHandler(channel); };
   return downloader;
 }
+

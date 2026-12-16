@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { CaretUpDown, DotsThreeCircle, Guitar, MicrophoneStage, PianoKeys, Waveform } from '@phosphor-icons/react';
+import { DotsThreeCircle, Guitar, MicrophoneStage, PianoKeys, Waveform } from '@phosphor-icons/react';
 import { DRUM_ROLES, selectedStemSources, type DrumRole, type StemRole, type StemSourceRole } from '../core/audio-assist';
 import { omittedStemSources, STEM_SPLITTER_PRESETS, type StemSplitterPreset, type StemSplitterSettings } from '../core/stem-splitter-presets';
 
@@ -67,14 +67,13 @@ export function StemSplitterOptions({ settings, disabled, canSplitDrums, onChang
     }
   }
   return <section className="aa-split-options" aria-label="分轨设置">
-    <label className="aa-preset">预置<span className="aa-preset-control">
+    <label className="aa-preset">预置
       <select aria-label="分轨预置" disabled={disabled} value={matchingPreset(settings)} onChange={event => {
         const next = STEM_SPLITTER_PRESETS[event.target.value as StemSplitterPreset];
         if (next) onChange(next.settings);
         setShowSubmix(false);
       }}>{Object.entries(STEM_SPLITTER_PRESETS).map(([key, option]) => <option key={key} value={key} disabled={key === 'drumPieces' && !canSplitDrums}>{option.label}</option>)}<option value="custom" disabled>无</option></select>
-      <span className="aa-preset-chevron" aria-hidden="true"><CaretUpDown size={12} weight="bold" /></span>
-    </span></label>
+    </label>
     <div className="aa-stem-choice" role="group" aria-label="要添加的分轨">
       {stems.map(({ role, name, icon: Icon }) => <div key={role} data-role={role}>
         <div className="aa-stem-option">

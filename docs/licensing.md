@@ -11,3 +11,9 @@
 使用者自己的作品、输入的 MIDI／FLP、采样、资源包和游戏素材分别适用各自权利。编辑器的许可不能授权这些第三方内容。第三方 MIT 等组件也继续适用它们各自的许可，不受本项目新增限制的重新授权。
 
 这是一份自定义许可，不是对所有法域可执行性的法律保证。后续商业授权或复杂集成应单独确认。
+
+## GM 合成与 Agent 工具
+
+桌面 GM 监听使用 Apache-2.0 的 SpessaSynth Core 及其 Vorbis 解码器。stdio MCP 适配器使用 MIT 的官方 TypeScript SDK。发布物携带对应的许可文本。外部 FFmpeg 由用户在本机提供。[第三方许可](../THIRD_PARTY_NOTICES.md)
+
+GeneralUser GS 使用作者单独制定的许可，允许音乐制作和软件使用。NeoNBS 采用首次使用时由用户发起的官方下载，保留原始版本，校验文件大小及 SHA-256。Windows 系统 DLS 始终在本机引用。音色库的权利与编辑器代码分别适用各自条款。[GeneralUser GS 原始许可](https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/documentation/LICENSE.txt)

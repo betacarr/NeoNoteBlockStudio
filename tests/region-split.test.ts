@@ -44,12 +44,12 @@ function wireBytes(project: Project) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('atomic region split and source ownership', () => {
-  it('cuts at the exact fractional playhead, retaining complete source data and note lengths independently', () => {
+  it('cuts at the nearest integer tick to the live playhead, retaining complete source data and note lengths independently', () => {
     const { project, region, pattern, ids } = fixture(), before = structuredClone(project);
     expect(inspectRegionSplit(project, ids, 360.125)).toEqual({ ok: true, count: 1 }); expect(project).toEqual(before);
     const result = splitRegionGroup(project, ids, 360.125)!; expect(result.pairs).toEqual([{ leftId: 'region', rightId: project.regions[1].id }]);
-    expect(project.regions[0]).toBe(region); expect(project.regions[0]).toEqual({ ...before.regions[0], length: 240.125, midiEndExclusive: true });
-    expect(project.regions[1]).toEqual({ ...before.regions[0], id: result.pairs[0].rightId, patternId: project.patterns[1].id, start: 360.125, length: 239.875, offset: 300.125 });
+    expect(project.regions[0]).toBe(region); expect(project.regions[0]).toEqual({ ...before.regions[0], length: 240, midiEndExclusive: true });
+    expect(project.regions[1]).toEqual({ ...before.regions[0], id: result.pairs[0].rightId, patternId: project.patterns[1].id, start: 360, length: 240, offset: 300 });
     expect(project.patterns[0]).toBe(pattern); expect(normalized(project.patterns[1])).toEqual(normalized(pattern));
     expect(project.patterns[1].notes[1].duration).toBe(960); expect(project.patterns[1].notes[4].tick).toBe(1800);
     expect(project.patterns[1].notes[1].midiSource).toEqual({ onOrder: 7, offOrder: 12, releaseVelocity: 41, offSourceTrack: 4 });
@@ -102,8 +102,8 @@ describe('atomic region split and source ownership', () => {
   });
 
   it('accepts two exact one-tick children without adding a grid snap', () => {
-    const { project, ids } = fixture(); project.regions[0].start = .25; project.regions[0].length = 2;
-    expect(splitRegionGroup(project, ids, 1.25)?.pairs).toHaveLength(1); expect(project.regions.map(region => [region.start, region.length, region.offset])).toEqual([[.25, 1, 60], [1.25, 1, 61]]);
+    const { project, ids } = fixture(); project.regions[0].start = 0; project.regions[0].length = 2;
+    expect(splitRegionGroup(project, ids, 1.25)?.pairs).toHaveLength(1); expect(project.regions.map(region => [region.start, region.length, region.offset])).toEqual([[0, 1, 60], [1, 1, 61]]);
   });
 });
 

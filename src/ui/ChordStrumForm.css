@@ -1,0 +1,21 @@
+.strum-form {
+  display: grid;
+  gap: 13px;
+}
+.strum-form .strum-pairs input[type="checkbox"] { width: auto; }
+.strum-example {
+  padding: 10px 12px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-well);
+  color: var(--fg-secondary);
+  min-width: 0;
+}
+.strum-example > div { display: flex; align-items: center; gap: 8px; }
+.strum-example strong {
+  color: var(--fg-primary); flex: 1; min-width: 0; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis;
+}
+.strum-example button { display: inline-grid; place-items: center; padding: 4px; }
+.strum-example svg { display: block; width: 100%; margin: 8px 0 0; }
+.strum-example text { font-size: 11px; fill: currentColor; }

@@ -18,7 +18,7 @@ export function TrackInstrumentFilter({ tracks, instruments, value, onChange, co
       <option value="">全部乐器（{tracks.length}）</option>
       {options.map(option => <option key={option.id} value={option.id}>{option.name}（{option.count}）</option>)}
     </select>
-    <span>显示 {visible} / {tracks.length} 轨</span>
-    <button type="button" aria-label={`清除${context}乐器筛选`} disabled={!value} onClick={() => { if (value) onChange(''); }}>清除</button>
+    <span hidden={!value}>显示 {visible} / {tracks.length} 轨</span>
+    <button type="button" hidden={!value} disabled={!value} aria-label={`清除${context}乐器筛选`} onClick={() => { if (value) onChange(''); }}>清除</button>
   </div>;
 }

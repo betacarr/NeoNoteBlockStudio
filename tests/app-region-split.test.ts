@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -90,7 +91,8 @@ function fixture(project = projectFixture()) {
     const clipboardTarget = { documentKey: state.editorDocumentKey, focus: state.focus, trackId: state.selectedTrack, regionId: state.selectedRegion, regions: state.selectedRegions, notes: state.selectedNotes, filter: state.instrumentFilter };
     liveClipboardTarget.current = clipboardTarget; selectedRegionsRef.current = state.selectedRegions; instrumentFilterRef.current = state.instrumentFilter;
     const numberGeneration = numberEditOwner.current.generation;
-    const numberContext = Function('editorDocumentKey', 'project', 'numberGeneration', 'region', 'pattern', 'selectedNotes', `return ${numberContextCode}`)(state.editorDocumentKey, project, numberGeneration, region, pattern, state.selectedNotes) as string;
+    const numberContext = Function('useMemo', 'editorDocumentKey', 'project', 'numberGeneration', 'region', 'pattern', 'selectedNotes', `return ${numberContextCode}`)(
+      (read:()=>string)=>read(), state.editorDocumentKey, project, numberGeneration, region, pattern, state.selectedNotes) as string;
     liveNumberContext.current = numberContext;
     const scope = { ...noteOnlyAppHarnessBoundaries(), recordDiagnostic: () => {}, audioDiagnosticSnapshot: () => ({}), signalLogged: { current: false }, ...state, project, projectRef, savedSnapshot, numberEditOwner, numberGeneration, numberContext, liveNumberContext, numberDrafts,
       track, region, pattern, selected, selectedRegionsRef, instrumentFilterRef, liveClipboardTarget, clipboardTarget, positionRef, preferences,
@@ -99,10 +101,10 @@ function fixture(project = projectFixture()) {
       inspectRegionSplit: inspect, splitRegionGroup: split, stop, finishHeld, engine, playbackMode: 'realtime', flushActiveNumberInput,
       setProject: vi.fn(), setSelectedTrack: set('selectedTrack'), setSelectedRegion: set('selectedRegion'), setSelectedRegions: set('selectedRegions'), setSelectedNotes: set('selectedNotes'), setFocus: set('focus'),
       setInstrumentFilter: set('instrumentFilter'), setDirty: set('dirty'), setRevision: set('revision'), setMessage: set('message'), setHasNumberDraft: set('hasNumberDraft'), setEditorDocumentKey: set('editorDocumentKey'),
-      flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setPianoViewRequest: vi.fn(), library: undefined, setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(), window: {},
+      nbsTicket: { current: 0 }, setNbsImport: vi.fn(), flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setPianoViewRequest: vi.fn(), library: undefined, setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(), window: {},
     };
-    const api = Function(...Object.keys(scope), `${code}\nreturn {splitSelectedRegions,regionSplitProblem,regionGroupProblem,selectionSnapshot,selectRegionGroup,commit,undo,redo,adopt,setNumberPending,commitNoteNumber,commitRegionLength,filterInstruments};`)(...Object.values(scope)) as Api;
-    const ui = { ...scope, ...api, regionSplitIssue: api.regionSplitProblem(project, state.selectedRegions, state.instrumentFilter, positionRef.current), regionGroupIssue: '', regionCopyIssue: '',
+    const api = appCallback(scope, `${code}\nreturn {splitSelectedRegions,regionSplitProblem,regionGroupProblem,selectionSnapshot,selectRegionGroup,commit,undo,redo,adopt,setNumberPending,commitNoteNumber,commitRegionLength,filterInstruments};`) as Api;
+    const ui = { ...scope, ...api, selectedRegionGeometry:project.regions.filter(r=>state.selectedRegions.has(r.id)), regionSplitIssue: api.regionSplitProblem(project, state.selectedRegions, state.instrumentFilter, positionRef.current), regionGroupIssue: '', regionCopyIssue: '',
       bindings: { 'split-region': 'Ctrl+T' }, canCopyNotes: () => false, canCutNotes: () => false, canPasteRegionSelection: false, canEditSelection: false,
       lastClipboardKind: { current: undefined }, clipboard: { current: undefined }, visibleRegionIds: new Set(), playhead: positionRef.current,
       shortcutPlatform: 'win', displayShortcut: (value: string) => value, Scissors: () => null, element: (_type: unknown, props: unknown) => ({ props }) };
@@ -120,10 +122,10 @@ const splitMenu = (api: Api) => api.menu().items.find(item => item.command === '
 const noteContent = (notes: Note[]) => notes.map(({ id: _id, ...note }) => note);
 
 describe('Actual App playhead split, full source independence and one-step selection history', () => {
-  it('splits at the raw fractional playhead without re-snapping and preserves full sources/MIDI/resources outside the crop', () => {
+  it('splits at the nearest integer pulse and preserves full sources/MIDI/resources outside the crop', () => {
     const t = fixture(); t.positionRef.current = 941.25; const before = structuredClone(t.project), oldSelection = t.render().selectionSnapshot();
     t.render().splitSelectedRegions(); const next = t.projectRef.current, left = next.regions.find(region => region.id === 'region-a')!, right = next.regions.find(region => !before.regions.some(old => old.id === region.id))!;
-    expect([left.start, left.offset, left.length, left.loop]).toEqual([480, 1320, 461.25, true]); expect([right.start, right.offset, right.length, right.loop]).toEqual([941.25, 1781.25, 978.75, true]);
+    expect([left.start, left.offset, left.length, left.loop]).toEqual([480, 1320, 461, true]); expect([right.start, right.offset, right.length, right.loop]).toEqual([941, 1781, 979, true]);
     expect(left.midiEndExclusive).toBe(true); expect(right.midiEndExclusive).toBeUndefined(); expect(left.patternId).not.toBe(right.patternId);
     for (const half of [left, right]) {
       const pattern = next.patterns.find(pattern => pattern.id === half.patternId)!;
@@ -167,15 +169,18 @@ describe('Actual App playhead split, full source independence and one-step selec
 });
 
 describe('Actual App split no-op, ownership and live numeric draft boundaries', () => {
-  it.each([0, 480, 1920, 2500, 480.5, 1919.5])('leaves original reference, redo, selection and dirty state untouched for playhead %s', tick => {
+  it.each([0, 480, 1920, 2500, 480.49, 1919.5])('leaves original reference, redo, selection and dirty state untouched for playhead %s', tick => {
     const t = fixture(); t.markRedo(); t.positionRef.current = tick; const redo = t.future.current, selection = t.render().selectionSnapshot();
     expect(t.render().button().props.disabled).toBe(true); expect(splitMenu(t.render()).disabled).toBe(true); t.render().splitSelectedRegions();
     expect(t.projectRef.current).toBe(t.project); expect(t.future.current).toBe(redo); expect(t.history.current).toEqual([]); expect(t.render().selectionSnapshot()).toEqual(selection); expect(t.state.dirty).toBe(false);
   });
 
-  it('rejects the whole group if any interior candidate would create a sub-tick half', () => {
+  it('rounds a live playhead to an integer cut for every selected region', () => {
     const t = fixture(); t.group(['region-a', 'region-b']); t.positionRef.current = 840.5;
-    expect(t.render().button().props.disabled).toBe(true); t.render().splitSelectedRegions(); expect(t.projectRef.current).toBe(t.project); expect(t.history.current).toEqual([]); expect(t.state.message).toMatch(/1|min|长度|tick/i);
+    expect(t.render().button().props.disabled).toBe(false); t.render().splitSelectedRegions();
+    expect(t.projectRef.current.regions.filter(r => r.start === 841)).toHaveLength(2);
+    expect(t.projectRef.current.regions.find(r => r.id === 'region-b')?.length).toBe(1);
+    expect(t.history.current).toHaveLength(1);
   });
 
   it('rejects a locked or hidden selected member even when that member does not intersect the playhead', () => {
@@ -260,12 +265,12 @@ describe('Actual App split command dispatch at inert text/native boundaries', ()
     try {
       const dispatch = vi.fn(), commands = { current: { 'split-region': dispatch } }, bindings = inspectShortcuts('fl', {}, 'win').effective;
       const scope = { ...noteOnlyAppHarnessBoundaries(), isShortcutInput, modal: null, setModal: vi.fn(), cancelFlpImport: vi.fn(), keyboardEnabled: false, recording: false, shortcutPlatform: 'win', shortcutForEvent, commandForShortcut, bindings, commands, midiDown: { current: vi.fn() } };
-      const keydown = Function(...Object.keys(scope), `${keyboard}\nreturn onKeyDown;`)(...Object.values(scope)) as (event: unknown) => void;
+      const keydown = appCallback(scope, `${keyboard}\nreturn onKeyDown;`) as (event: unknown) => void;
       const event = (input: boolean) => ({ key: 't', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, isComposing: false, defaultPrevented: false, repeat: false, target: new FakeElement(input), getModifierState: () => false, preventDefault: vi.fn() });
       const text = event(true); keydown(text); expect(dispatch).not.toHaveBeenCalled(); expect(text.preventDefault).not.toHaveBeenCalled();
       const editor = event(false); keydown(editor); expect(dispatch).toHaveBeenCalledOnce(); expect(editor.preventDefault).toHaveBeenCalledOnce();
       let menuCallback!: (command: string) => void; const document = { activeElement: new FakeElement(true), execCommand: vi.fn() };
-      Function('window', 'isShortcutInput', 'document', 'textEditingCommands', 'modalRef', 'commands', 'SHORTCUT_COMMANDS', nativeMenu)(
+      Function('hubVisible', 'window', 'isShortcutInput', 'document', 'textEditingCommands', 'modalRef', 'commands', 'SHORTCUT_COMMANDS', nativeMenu)({ current: false },
         { desktop: { onMenu: (callback: (command: string) => void) => { menuCallback = callback; } } }, isShortcutInput, document, textEditingCommands, { current: null }, commands, SHORTCUT_COMMANDS);
       menuCallback('split-region'); expect(dispatch).toHaveBeenCalledOnce(); expect(document.execCommand).not.toHaveBeenCalled();
       document.activeElement = new FakeElement(false); menuCallback('split-region'); expect(dispatch).toHaveBeenCalledTimes(2);

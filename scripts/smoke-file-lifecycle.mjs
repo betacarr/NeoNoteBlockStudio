@@ -46,7 +46,8 @@ try {
   assert.equal(await secondaryExit, 0);
   assert.equal(await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'select-all'));
-  await page.waitForFunction(() => document.querySelector('.editor-heading')?.textContent.includes('已选择 1 个音符'));
+  // A single selection shows the note properties. The count only appears for multi-select.
+  assert.equal(await page.getByLabel('音符 MIDI 音高', { exact: true }).inputValue(), String(second.patterns[0].notes[0].midi));
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'duplicate'));
   await page.waitForFunction(() => document.title.startsWith('● '));
   await desktop.evaluate(({ dialog, BrowserWindow }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); BrowserWindow.getAllWindows()[0].close(); });
@@ -67,8 +68,12 @@ try {
   const discardPage = await desktop.firstWindow(); discardPage.on('pageerror', error => errors.push(error.message));
   await discardPage.waitForFunction(() => document.title.includes('再次打开检查'));
   const beforeDiscard = await readFile(secondFile);
+  const endpoint = path.join(profile, 'agent-endpoint.json');
+  assert.equal((await discardPage.evaluate(() => window.desktop.agent.enable(true))).enabled, true);
+  const { address } = JSON.parse(await readFile(endpoint, 'utf8'));
+  assert.ok(address);
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'select-all'));
-  await discardPage.waitForFunction(() => document.querySelector('.editor-heading')?.textContent.includes('已选择 2 个音符'));
+  await discardPage.waitForFunction(() => document.querySelector('.inspector-heading')?.textContent.includes('2 个已选'));
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('menu', 'duplicate'));
   await discardPage.waitForFunction(() => document.title.startsWith('● '));
   assert.equal(await discardPage.evaluate(async () => {
@@ -80,12 +85,15 @@ try {
   await desktop.evaluate(({ app, dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }); app.quit(); });
   assert.equal(await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
   assert((await discardPage.title()).startsWith('● '), 'Cancel Quit must preserve unsaved edits');
+  assert.equal(JSON.parse(await readFile(endpoint, 'utf8')).address, address, 'Cancel Quit must preserve the bridge');
   await desktop.evaluate(({ dialog }) => {
     dialog.showMessageBox = async () => ({ response: 2, checkboxChecked: false });
     dialog.showSaveDialog = async () => { throw new Error('Discard Quit must not request a save'); };
   });
   const discarded = desktop.waitForEvent('close', { timeout: 10000 });
   await desktop.evaluate(({ app }) => app.quit()); await discarded;
+  await assert.rejects(readFile(endpoint), { code: 'ENOENT' });
+  if (process.platform !== 'win32') await assert.rejects(readFile(address), { code: 'ENOENT' });
   assert.deepEqual(await readFile(secondFile), beforeDiscard, 'Discard Quit must leave the saved project unchanged');
   assert.deepEqual(errors, []);
   const report={schema:1,status:'passed',packaged:!!packaged,root,profile,applicationVersion,startupFileOpen:'passed',secondaryInstanceForwarding:'passed',recoveryDirtyAndSaveCleanup:'passed',recoveryModalBlocksBackgroundEdit:'passed',unrelatedRecoveryPreserved:'passed',cancelClose:'passed',saveAndClose:'passed',cancelQuit:'passed',discardQuit:'passed',discardPreservesSavedFile:'passed',noteDuplicatePreservesOriginal:'passed',savedRegions:final.regions.length,savedNotes:final.patterns[0].notes.length,rendererErrors:errors};

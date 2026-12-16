@@ -10,6 +10,20 @@ const nudges = [
   ['ArrowRight', true, 'nudge-beat-right', '音符右移四分拍'],
 ] as const;
 describe('effective shortcut mappings', () => {
+  it('defaults undo and redo to Z and Shift+Z across platforms and preserves explicit redo overrides', () => {
+    for (const preset of Object.keys(SHORTCUT_PRESETS) as (keyof typeof SHORTCUT_PRESETS)[]) for (const platform of ['win32', 'darwin']) {
+      const primary = platform === 'darwin' ? { metaKey: true } : { ctrlKey: true };
+      const defaults = inspectShortcuts(preset, {}, platform);
+      expect(defaults.issues).toEqual([]);
+      expect(commandForShortcut(shortcutForEvent(event('z', primary), platform), defaults.effective, platform)).toBe('undo');
+      expect(commandForShortcut(shortcutForEvent(event('Z', { ...primary, shiftKey: true }), platform), defaults.effective, platform)).toBe('redo');
+      expect(displayShortcut(defaults.effective.redo, platform)).toBe(platform === 'darwin' ? 'Cmd+Shift+Z' : 'Ctrl+Shift+Z');
+      expect(commandForShortcut('Ctrl+Y', defaults.effective, platform)).toBeUndefined();
+      const override = inspectShortcuts(preset, { redo: 'Ctrl+Y' }, platform);
+      expect(commandForShortcut('Ctrl+Y', override.effective, platform)).toBe('redo');
+    }
+  });
+
   it('allows binding each Stem Splitter preset and leaves all eight unassigned by default', () => {
     for (const platform of ['darwin', 'win32']) {
       const defaultBindings = inspectShortcuts('logic', {}, platform).effective;
@@ -114,10 +128,10 @@ describe('effective shortcut mappings', () => {
     for (const value of ['Ctrl++', 'Ctrl+Cmd+B', 'Alt+Alt+B', 'Control+Mouse1', 'Shift+Control', 'Ctrl+B+C', 'toString', '__proto__']) expect(() => normalizeShortcut(value)).toThrow();
   });
   it('detects alias collisions and prevents either ambiguous command from firing', () => {
-    const checked = inspectShortcuts('fl', { undo: 'cmd+y' }, 'win32');
+    const checked = inspectShortcuts('fl', { undo: 'cmd+shift+z' }, 'win32');
     expect(checked.valid).toBe(false); expect(checked.issues[0].commands).toEqual(['undo', 'redo']);
     expect(checked.effective).toMatchObject({ undo: '', redo: '' });
-    expect(commandForShortcut('Ctrl+Y', checked.effective, 'win32')).toBeUndefined();
+    expect(commandForShortcut('Ctrl+Shift+Z', checked.effective, 'win32')).toBeUndefined();
     expect(commandForShortcut('Ctrl+S', checked.effective, 'win32')).toBe('save');
   });
   it('rejects fixed file, clipboard, transpose, control-navigation and system menu keys', () => {

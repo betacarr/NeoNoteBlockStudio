@@ -1,0 +1,26 @@
+.time-range-editor {
+  display: flex; flex-direction: column; gap: 14px; font-variant-numeric: tabular-nums;
+}
+.time-range-editor p { margin: 0; line-height: 1.6; }
+.time-range-editor [role="alert"], .time-range-editor .time-range-warning { color: var(--state-warning); }
+.time-range-editor .time-range-rule { color: var(--fg-primary); font-size: 13px; }
+.time-range-editor .time-range-source, .time-range-preview > div {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+}
+.time-range-source span, .time-range-preview span { color: var(--fg-secondary); flex: none; }
+.time-range-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.time-range-actions button { padding: 7px 5px; min-width: 0; }
+.time-range-actions button[aria-pressed="true"] {
+  background: var(--glass-active); color: var(--fg-primary); box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.time-range-target { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.time-range-target label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-secondary); }
+.time-range-target select { min-width: 152px; }
+.time-range-target input { width: 78px; min-width: 0; }
+.time-range-preview {
+  display: grid; gap: 10px; border: 1px solid var(--border-subtle); background: var(--bg-well);
+  padding: 14px 16px; border-radius: var(--radius-card); font-size: 12px;
+}
+.time-range-preview b, .time-range-preview strong { text-align: right; font-weight: 500; overflow-wrap: anywhere; }
+.time-range-preview strong { font-size: 14px; color: var(--fg-primary); }
+@media (max-width: 480px) { .time-range-actions { grid-template-columns: 1fr 1fr; } }

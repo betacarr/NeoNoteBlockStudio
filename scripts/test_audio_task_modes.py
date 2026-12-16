@@ -31,7 +31,7 @@ class TaskModes(unittest.TestCase):
             if split: args += ['--mega-model']
             with patch.object(sys,'argv',args), patch.dict(sys.modules,{'audio_mega':fake}), patch.object(worker,'analyze',return_value=(99.,0.,[0.],[])) as analyze:
                 worker.main()
-                result=json.loads((output/'result.json').read_text())['workspace']
+                result=json.loads((output/'result.json').read_text(encoding='utf-8'))['workspace']
                 return result, analyze.call_count
     def test_split_skips_analysis(self):
         result,calls=self.run_mode('split',True)
@@ -64,7 +64,7 @@ class TaskModes(unittest.TestCase):
                         '--decode-only', '--start-seconds', str(start / 44100), '--duration-seconds', str((end - start) / 44100)]
                 with patch.object(sys, 'argv', args):
                     worker.main()
-                result = json.loads((output / 'result.json').read_text())
+                result = json.loads((output / 'result.json').read_text(encoding='utf-8'))
                 samples, _ = sf.read(output / result['files'][0]['file'], dtype='float32')
                 crops.append(samples)
             np.testing.assert_array_equal(crops[0], pcm[1:26])

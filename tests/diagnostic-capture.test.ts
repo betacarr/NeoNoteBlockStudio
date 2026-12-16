@@ -40,12 +40,16 @@ describe('bounded diagnostic snapshot handshake', () => {
     const next = capture.capture(id => { newId = id; });
     const settled = vi.fn();
     void next.then(settled);
+    expect(capture.accepts(undefined)).toBe(false);
+    expect(capture.accepts(oldId)).toBe(false);
+    expect(capture.accepts(newId)).toBe(true);
     capture.acknowledge(undefined);
     capture.acknowledge(oldId);
     await vi.advanceTimersByTimeAsync(1000);
     expect(settled).not.toHaveBeenCalled();
     capture.acknowledge(newId);
     expect(await next).toBe(true);
+    expect(capture.accepts(newId)).toBe(false);
   });
   it('does not let concurrent capture replace the active waiter', async () => {
     vi.useFakeTimers();

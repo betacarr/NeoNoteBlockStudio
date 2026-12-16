@@ -1,3 +1,4 @@
+import { appCallback } from './helpers/app-session';
 import { noteOnlyAppHarnessBoundaries } from './helpers/app-integration-boundaries';
 import { applyNoteEdit } from '../src/core/note-edit';
 import { readFileSync } from 'node:fs';
@@ -112,7 +113,8 @@ function fixture(initial = sourceProject()) {
     const clipboardTarget = { documentKey: state.editorDocumentKey, focus: state.focus, trackId: state.selectedTrack, regionId: state.selectedRegion, regions: state.selectedRegions, notes: state.selectedNotes, filter: state.instrumentFilter };
     liveClipboardTarget.current = clipboardTarget; selectedRegionsRef.current = state.selectedRegions; instrumentFilterRef.current = state.instrumentFilter;
     const numberGeneration = numberEditOwner.current.generation;
-    const numberContext = Function('editorDocumentKey', 'project', 'numberGeneration', 'region', 'pattern', 'selectedNotes', `return ${numberContextCode}`)(state.editorDocumentKey, project, numberGeneration, region, pattern, state.selectedNotes) as string;
+    const numberContext = Function('useMemo', 'editorDocumentKey', 'project', 'numberGeneration', 'region', 'pattern', 'selectedNotes', `return ${numberContextCode}`)(
+      (read:()=>string)=>read(), state.editorDocumentKey, project, numberGeneration, region, pattern, state.selectedNotes) as string;
     liveNumberContext.current = numberContext;
     const scope = { ...noteOnlyAppHarnessBoundaries(), recordDiagnostic: () => {}, audioDiagnosticSnapshot: () => ({}), signalLogged: { current: false }, project, projectRef, savedSnapshot, numberEditOwner, numberGeneration, ...state, history, future, selectedRegionsRef, instrumentFilterRef,
       clipboard, regionClipboard, lastClipboardKind, liveClipboardTarget, clipboardTarget, liveNumberContext, numberContext, numberDrafts,
@@ -127,15 +129,15 @@ function fixture(initial = sourceProject()) {
       setProject: vi.fn(), setSelectedTrack: set('selectedTrack'), setSelectedRegion: set('selectedRegion'), setSelectedRegions: set('selectedRegions'), setSelectedNotes: set('selectedNotes'),
       setFocus: set('focus'), setInstrumentFilter: set('instrumentFilter'), setDirty: set('dirty'), setRevision: set('revision'), setMessage: set('message'), setClipboardRevision: set('clipboardRevision'),
       setHasNumberDraft: set('hasNumberDraft'), setEditorDocumentKey: set('editorDocumentKey'), engine, stop, finishHeld, playbackMode: 'realtime', flushActiveNumberInput,
-      flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setPianoViewRequest: vi.fn(), library: undefined,
+      nbsTicket: { current: 0 }, setNbsImport: vi.fn(), flpOpenTicket: { current: 0 }, setFlpImport: vi.fn(), setModal: vi.fn(), setPianoViewRequest: vi.fn(), library: undefined,
       setFilePath: vi.fn(), setImportDiagnostics: vi.fn(), seek: vi.fn(), window: {},
     };
-    const api = Function(...Object.keys(scope), `${callbacks}\nreturn {${exports}};`)(...Object.values(scope)) as Api;
+    const api = appCallback(scope, `${callbacks}\nreturn {${exports}};`) as Api;
     const regionGroupIssue = api.regionGroupProblem(project, state.selectedRegions, state.instrumentFilter), regionCopyIssue = api.regionGroupProblem(project, state.selectedRegions, state.instrumentFilter, true);
     const regionPasteTargetIssue = track?.locked ? '目标轨道已锁定' : state.instrumentFilter && track && track.instrumentId !== state.instrumentFilter ? '目标轨道被筛选隐藏' : '';
     const uiScope = { ...scope, ...api, bindings: {}, visibleRegionIds: new Set(), canEditSelection: state.focus === 'piano' && canEditSelectedNotes(track, pattern, state.selectedNotes),
-      regionGroupIssue, regionCopyIssue, regionSplitIssue: api.regionSplitProblem(project, state.selectedRegions, state.instrumentFilter, positionRef.current), regionPasteTargetIssue, canPasteRegionSelection: lastClipboardKind.current === 'regions' && !!regionClipboard.current?.regions.length && !regionPasteTargetIssue,
-      ClipboardText: () => null, element: (_type: unknown, props: unknown) => ({ props }) };
+      selectedRegionGeometry:project.regions.filter(r=>state.selectedRegions.has(r.id)), regionGroupIssue, regionCopyIssue, regionSplitIssue: api.regionSplitProblem(project, state.selectedRegions, state.instrumentFilter, positionRef.current), regionPasteTargetIssue, canPasteRegionSelection: lastClipboardKind.current === 'regions' && !!regionClipboard.current?.regions.length && !regionPasteTargetIssue,
+      element: (_type: unknown, props: unknown) => ({ props }) };
     api.menu = () => Function(...Object.keys(uiScope), menuCode)(...Object.values(uiScope));
     api.pasteButton = () => Function(...Object.keys(uiScope), pasteButton)(...Object.values(uiScope));
     return api;

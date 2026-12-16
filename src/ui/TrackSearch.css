@@ -1,0 +1,21 @@
+.modal-body.track-search { display: grid; gap: 10px; grid-template-rows: auto minmax(0, 1fr) auto auto; }
+.track-search-query, .track-search-actions { display: flex; gap: 8px; align-items: center; }
+.track-search-query input { flex: 1; }
+.track-search-results { min-height: 0; overflow-y: auto; overflow-x: hidden; background: var(--bg-well); border-radius: var(--radius-card); }
+.track-search .track-search-results button {
+  position: absolute; left: 0; width: 100%; padding: 0 9px; background: transparent;
+  display: grid; grid-template-columns: 4ch minmax(0, 1fr) auto; gap: 10px; align-items: center;
+  border: 1px solid transparent; border-radius: var(--radius-control); text-align: left;
+}
+.track-search-results button[aria-selected="true"] { box-shadow: inset 2px 0 var(--accent); }
+.track-search .track-search-results button[aria-selected="true"] { background: var(--glass-control-hover); }
+.track-search .track-search-results button:hover { border-color: var(--border-strong); }
+.track-search-results button[aria-disabled="true"] { cursor: default; opacity: .65; }
+.track-search-results .track-hit-number { font-variant-numeric: tabular-nums; text-align: right; font-size: 11px; }
+.track-search-results .track-hit-name { min-width: 0; display: grid; gap: 1px; }
+.track-hit-name > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-search-results small, .track-hit-state, .track-hit-number, .track-search-actions span, .track-search p {
+  font-size: 11px; color: var(--fg-secondary);
+}
+.track-search-actions span { margin-right: auto; font-variant-numeric: tabular-nums; }
+.track-search p { margin: 0; overflow-wrap: anywhere; max-height: 3em; overflow: auto; }

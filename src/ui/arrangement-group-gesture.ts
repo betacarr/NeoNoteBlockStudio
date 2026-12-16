@@ -69,8 +69,12 @@ export class ArrangementGroupGesture {
   }
   private point(active: Active) {
     const element = active.context.scroll!, bounds = element.getBoundingClientRect();
-    return { x: active.clientX - bounds.left - (element.clientLeft || 0) + element.scrollLeft,
-      y: Math.max(active.context.trackTop, active.clientY - bounds.top - (element.clientTop || 0) + element.scrollTop) };
+    const x = active.clientX - bounds.left - (element.clientLeft || 0) + element.scrollLeft;
+    const y = active.clientY - bounds.top - (element.clientTop || 0) + element.scrollTop;
+    // Captured pointers can move outside the viewport. Empty space should not
+    // let the selection extend the scrollable canvas or create invisible rows.
+    return { x: Math.max(0, Math.min(element.scrollWidth, x)),
+      y: Math.max(active.context.trackTop, Math.min(active.context.trackTop + active.context.tracks.length * 52, y)) };
   }
   private plan(active: Active) {
     const context = active.context, element = context.scroll!, bounds = element.getBoundingClientRect();
@@ -80,11 +84,26 @@ export class ArrangementGroupGesture {
     if (!target || outsideX) return { ok: false as const, reason: '请将整组选区移回可见音符轨道。' };
     const delta = active.clientX - active.x + element.scrollLeft - active.scrollX;
     const start = Math.abs(delta) < 2 ? active.anchor!.start : context.meter.snap(active.anchor!.start + delta / context.scale, context.step);
-    return planRegionGroupMove(context.project, active.selected, active.anchor!.id, target.id, start, context.tracks.map(track => track.id));
+    // The y-coordinate/render rows include read-only folder spacers. They can
+    // receive marquee geometry, but never count as musical lanes or drop targets.
+    const realTracks = new Set(context.project.tracks.map(track=>track.id));
+    if (!realTracks.has(target.id)) return {ok:false as const,reason:'分组概要是只读区域，请拖到实际轨道。'};
+    const trackOrder = context.tracks.map(track=>track.id).filter(id=>realTracks.has(id));
+    return planRegionGroupMove(context.project, active.selected, active.anchor!.id, target.id, start, trackOrder);
+  }
+  private isClick(active: Active) {
+    const scroller = active.context.scroll!;
+    return !active.moved && Math.abs(active.clientX - active.x) < 2 && Math.abs(active.clientY - active.y) < 2 &&
+      scroller.scrollLeft === active.scrollX && scroller.scrollTop === active.scrollY;
   }
   private preview(active: Active): ArrangementGroupPreview {
     const context = active.context;
     if (active.kind === 'select') {
+      if (active.anchor && this.isClick(active)) {
+        const selected = new Set(active.selected);
+        if (!selected.delete(active.anchor.id)) selected.add(active.anchor.id);
+        return { owner: active, kind: 'select', selected };
+      }
       const point = this.point(active), left = Math.min(active.contentX, point.x), right = Math.max(active.contentX, point.x);
       const top = Math.min(active.contentY, point.y), bottom = Math.max(active.contentY, point.y);
       const selected = new Set(active.additive ? active.selected : []), rows = new Map(context.tracks.map((track, index) => [track.id, index]));
@@ -126,16 +145,21 @@ export class ArrangementGroupGesture {
     if (!scroll || context.liveOwner && context.liveOwner() !== context.owner) return;
     const bounds = scroll.getBoundingClientRect(), top = bounds.top + (scroll.clientTop || 0);
     const contentY = event.clientY - top + scroll.scrollTop;
-    if (kind === 'select' && (event.clientY < top + 26 || event.clientY >= top + scroll.clientHeight || contentY < context.trackTop)) return;
+    if (kind === 'select' && (!context.tracks.length || event.clientY < top + 26
+      || event.clientY >= top + scroll.clientHeight || contentY < context.trackTop)) return;
+    const contentX = event.clientX - bounds.left - (scroll.clientLeft || 0) + scroll.scrollLeft;
     const active: Active = { epoch: ++this.epoch, context, kind, pointer: event.pointerId, element: event.currentTarget, x: event.clientX, y: event.clientY, clientX: event.clientX, clientY: event.clientY,
-      scrollX: scroll.scrollLeft, scrollY: scroll.scrollTop, contentX: event.clientX - bounds.left - (scroll.clientLeft || 0) + scroll.scrollLeft,
-      contentY, selected: new Set(context.selected), additive: !!event.shiftKey, moved: false, anchor, stop: () => {}, geometry: '', copying: kind === 'move' && context.preset === 'logic' && context.copyAllowed !== false && !!event.altKey && !!this.options.copy };
+      scrollX: scroll.scrollLeft, scrollY: scroll.scrollTop,
+      contentX: kind === 'select' ? Math.max(0, Math.min(scroll.scrollWidth, contentX)) : contentX,
+      contentY: kind === 'select' ? Math.min(context.trackTop + context.tracks.length * 52, contentY) : contentY, selected: new Set(context.selected), additive: !!event.shiftKey, moved: false, anchor, stop: () => {}, geometry: '', copying: kind === 'move' && context.preset === 'logic' && context.copyAllowed !== false && !!event.altKey && !!this.options.copy };
     this.active = active;
     const stop = captureEditorPointer(event.currentTarget, event.pointerId, () => this.cancel());
     if (this.active !== active) { stop(); return; }
     active.stop = stop; this.update(active);
   }
-  startMarquee(event: Pointer) { this.start(event, 'select'); }
+  // A modifier click on an existing region toggles *that exact region*.
+  // As soon as it becomes a drag we retain the usual rectangle semantics.
+  startMarquee(event: Pointer, clickedRegion?: Region) { this.start(event, 'select', clickedRegion); }
   startMove(event: Pointer, anchor: Region) { this.start(event, 'move', anchor); }
   move(event: Pick<Pointer, 'clientX' | 'clientY' | 'pointerId'>) {
     const active = this.active; if (!active || active.pointer !== event.pointerId) return;
@@ -161,11 +185,13 @@ export class ArrangementGroupGesture {
     const preview = active.kind === 'select' ? this.preview(active) : undefined;
     const chordDrop = active.kind === 'move' && !active.copying && this.options.acceptsChordDrop?.(event.clientX, event.clientY);
     const plan = active.kind === 'move' && !chordDrop ? this.plan(active) : undefined;
-    const clicked = active.kind === 'move' && !active.moved && Math.abs(event.clientX - active.x) < 2 && Math.abs(event.clientY - active.y) < 2
-      && active.context.scroll!.scrollLeft === active.scrollX && active.context.scroll!.scrollTop === active.scrollY;
+    const clicked = this.isClick(active);
     this.finish(active, true); if (this.active || active.epoch !== this.epoch || !this.valid(active)) return;
     if (preview) {
-      const ids = new Set(preview.selected), primary = active.context.primary && ids.has(active.context.primary) ? active.context.primary : active.context.project.regions.find(region => ids.has(region.id))?.id;
+      const ids = new Set(preview.selected);
+      const primary = clicked && active.anchor && ids.has(active.anchor.id) ? active.anchor.id
+        : active.context.primary && ids.has(active.context.primary) ? active.context.primary
+        : active.context.project.regions.find(region => ids.has(region.id))?.id;
       this.options.select(ids, primary);
     } else if (clicked) this.options.select(new Set([active.anchor!.id]), active.anchor!.id);
     else if (chordDrop) this.options.dropChords?.(active.anchor!, active.selected);

@@ -1,0 +1,22 @@
+.note-filter { display: grid; gap: 13px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.note-filter p { margin: 0; color: var(--fg-secondary); line-height: 1.6; font-size: 12px; }
+.note-filter p[role="alert"] { color: var(--state-warning); }
+.filter-line, .filter-bounds, .filter-result > div, .filter-actions {
+  display: flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+}
+.filter-line label, .filter-bounds label {
+  display:inline-flex; gap:8px; align-items:center; color:var(--fg-secondary);
+}
+.filter-line label:first-child select { min-width: 224px; }
+.filter-line > select { width:auto; min-width:115px; }
+.filter-line label > input[type="checkbox"] { width:14px; height:14px; }
+.filter-bounds input { min-width:0; width:64px; text-align:right; }
+.filter-bounds.duration-bounds input { width: 82px; }
+.filter-owner { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:450px; }
+.filter-result {
+  background:var(--bg-well); border:1px solid var(--border-subtle); border-radius:var(--radius-card);
+  padding:13px; display:grid; gap:8px; color:var(--fg-secondary);
+}
+.filter-result b { font-size:13px; color:var(--fg-primary); font-weight:550; }
+.filter-result > span { font-size:11px; }
+.filter-actions span { flex:1; }

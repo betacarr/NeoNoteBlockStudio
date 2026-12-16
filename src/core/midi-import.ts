@@ -55,8 +55,8 @@ export function importMidi(bytes: Uint8Array, filename: string): { project: Proj
     if (event.type === 'noteOn') {
       const program = programs.get(`${port}:${event.channel}`) ?? 0;
       const instrument = event.channel === 9 ? drumInstrument(event.noteNumber) : instrumentForProgram(program, false);
-      if (group!.firstProgram === undefined) { group!.firstProgram = program; group!.track.instrumentId = instrumentForProgram(program, event.channel === 9); }
-      const note: Note = { ...newNote(entry.tick, event.noteNumber, 0), velocity: event.velocity / 127, midiSource: { onOrder: globalOrder, offOrder: globalOrder, releaseVelocity: 0 }, ...(event.channel === 9 || instrument !== group!.track.instrumentId ? { instrumentId: instrument } : {}) };
+      if (group!.firstProgram === undefined) { group!.firstProgram = program; group!.track.sourceProgram=program; group!.track.instrumentId = instrumentForProgram(program, event.channel === 9); }
+      const note: Note = { ...newNote(entry.tick, event.noteNumber, 0), velocity: event.velocity / 127, sourceProgram: program, midiSource: { onOrder: globalOrder, offOrder: globalOrder, releaseVelocity: 0 }, ...(event.channel === 9 || instrument !== group!.track.instrumentId ? { instrumentId: instrument } : {}) };
       group!.pattern.notes.push(note);
       const key = `${port}:${event.channel}:${event.noteNumber}`, queue = active.get(key) ?? { notes: [], head: 0, bySource: new Map<number, Queue>(), remaining: 0 };
       const pending = { note, source: entry.source, done: false }, sourceQueue = queue.bySource.get(entry.source) ?? { notes: [], head: 0 };
@@ -92,13 +92,16 @@ export function importMidi(bytes: Uint8Array, filename: string): { project: Proj
   };
   p.tempos = uniqueAtTick(p.tempos, { tick: 0, bpm: 120 }); p.timeSignatures = uniqueAtTick(p.timeSignatures, { tick: 0, numerator: 4, denominator: 4 });
   const meter = createMeterMap(p);
+  // A bar line can fall between ticks at the source PPQ. Keep imported note
+  // timing and round the editable range outward so it still covers the bar.
+  const patternLength = (end: number) => Math.max(1, Math.ceil(Math.max(meter.at(0).barEnd, meter.barSnap(end, 'ceil'))));
   for (let i = 0; i < data.tracks.length; i++) if (!data.tracks[i].some(event => event.type === 'endOfTrack')) missingEnd++;
   for (const group of groups.values()) {
     const source = group.track.sourceMidiTrack!, end = group.pattern.notes.reduce((last, note) => Math.max(last, note.tick + Math.max(1, note.duration)), ends[source]);
-    group.pattern.length = Math.max(meter.at(0).barEnd, meter.barSnap(end, 'ceil'));
+    group.pattern.length = patternLength(end);
     p.regions.push({ id: uid(), trackId: group.track.id, patternId: group.pattern.id, start: 0, length: group.pattern.length, offset: 0, loop: false });
   }
-  if (!p.tracks.length) { const empty = newTrack(names[0]), pattern: Pattern = { id: uid(), name: names[0], length: Math.max(meter.at(0).barEnd, meter.barSnap(ends[0], 'ceil')), notes: [], midiEvents: [] }; p.tracks.push(empty); p.patterns.push(pattern); p.regions.push({ id: uid(), trackId: empty.id, patternId: pattern.id, start: 0, length: pattern.length, offset: 0, loop: false }); }
+  if (!p.tracks.length) { const empty = newTrack(names[0]), pattern: Pattern = { id: uid(), name: names[0], length: patternLength(ends[0]), notes: [], midiEvents: [] }; p.tracks.push(empty); p.patterns.push(pattern); p.regions.push({ id: uid(), trackId: empty.id, patternId: pattern.id, start: 0, length: pattern.length, offset: 0, loop: false }); }
   const sourceAssetId = uid(); p.assets.push({ id: sourceAssetId, name: filename, mime: 'audio/midi', data: bytesToBase64(bytes) });
   p.midi = { schema: 1, format: data.header.format as 0 | 1, sourceAssetId, sourceTrackNames: names, conductor };
   p.provenance = { kind: 'midi', filename, metadata: { sourceFormat: data.header.format, sourceTracks: data.tracks.length, sourceAssetId } };

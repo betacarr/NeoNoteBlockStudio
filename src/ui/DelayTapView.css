@@ -1,0 +1,23 @@
+.delay-tap-view {
+  margin: 0 0 12px; padding: 6px 4px 5px;
+  background: var(--glass-control); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control); color: var(--fg-secondary);
+  font-size: 10px; font-variant-numeric: tabular-nums; line-height: 1.4;
+  text-align: center; min-width: 0; overflow-wrap: anywhere;
+}
+.delay-tap-view figcaption { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 3px; justify-content: space-between; }
+.delay-tap-strip { margin: 5px 0 3px; display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 1px; border-radius: var(--radius-control); }
+.delay-tap-column { display: grid; grid-template-rows: 14px 42px 14px; gap: 2px; cursor: pointer; padding: 2px 0;
+  font-size: 9px; line-height: 14px; border-radius: var(--radius-control); }
+.delay-tap-column:hover, .delay-tap-column[data-active="true"] { background: var(--glass-control-hover); color: var(--fg-primary); }
+.delay-tap-column[data-active="true"] { box-shadow: inset 0 0 0 1px var(--accent-border); }
+.delay-tap-meter { display: flex; align-items: end; justify-self: center; width: 9px; border-radius: 3px 3px 1px 1px;
+  background: var(--border-subtle); overflow: hidden; }
+.delay-tap-meter i { display: block; width: 100%; background: currentColor; border-radius: 3px 3px 1px 1px; }
+.delay-tap-column[data-active="true"] .delay-tap-meter i { background: var(--focus-ring); }
+.delay-tap-navigation { display: flex; align-items: center; justify-content: center; gap: 2px; color: var(--fg-primary); }
+.delay-tap-navigation span { flex: 1; min-width: 0; }
+.delay-tap-navigation button { flex: none; min-width: 0; width: 22px; height: 22px; font-size: 16px; line-height: 16px; padding: 0; }
+.delay-tap-navigation button:focus-visible, .delay-tap-strip:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.delay-tap-details { margin-top: 1px; }
+.delay-tap-notice { padding: 5px; border-left: 2px solid var(--border-strong); }

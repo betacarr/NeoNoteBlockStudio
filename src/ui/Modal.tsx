@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { X } from '@phosphor-icons/react';
 import { cycleModalFocus, mountModalFocus } from './modal-focus';
+import './OverlayMotion.css';
 
 export function Modal({ title, children, onClose, wide = false }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   const backdrop = useRef<HTMLDivElement>(null), dialog = useRef<HTMLElement>(null);

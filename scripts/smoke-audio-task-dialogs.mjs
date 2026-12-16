@@ -15,7 +15,9 @@ const app=await electron.launch({
 try{
  const runtime = await app.evaluate(({ app }) => ({ platform: process.platform, arch: process.arch, electron: process.versions.electron, packaged: app.isPackaged }));
  assert.equal(runtime.packaged, !!executablePath);
- const page=await app.firstWindow();await page.locator('.piano-viewport canvas').waitFor();const title=await page.title();const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const page=await app.firstWindow();
+ await page.getByRole('button', { name: '新建工程', exact: true }).click();
+ await page.locator('.piano-viewport canvas').waitFor();const title=await page.title();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const captureWindow = async (filename) => {
    const png = await app.evaluate(async ({ BrowserWindow }) => {
      const image = await BrowserWindow.getAllWindows()[0].capturePage();
@@ -66,10 +68,11 @@ try{
  await page.emulateMedia({ forcedColors: 'active' });
  const contrast = await split.evaluate(dialog => ({
    preset: getComputedStyle(dialog.querySelector('.aa-preset select')).appearance,
+   picker: getComputedStyle(dialog.querySelector('.aa-preset select'), '::picker(select)').appearance,
    drumSwitch: getComputedStyle(dialog.querySelector('.aa-drum-pieces input')).appearance,
    thumb: getComputedStyle(dialog.querySelector('.aa-drum-pieces input'), '::before').display,
  }));
- assert.deepEqual(contrast, { preset: 'auto', drumSwitch: 'auto', thumb: 'none' });
+ assert.deepEqual(contrast, { preset: 'base-select', picker: 'base-select', drumSwitch: 'auto', thumb: 'none' });
  await split.evaluate(async dialog => {
    dialog.scrollTop = 0;
    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -80,4 +83,4 @@ try{
  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1));
  await page.getByTestId('open-audio-assist').click();const chords=page.getByRole('dialog',{name:'和弦与速度分析',exact:true});await chords.waitFor();assert.equal(await chords.getByLabel('分轨预置').count(),0);assert.equal(await chords.getByRole('button',{name:'模型资源…'}).count(),0);await page.screenshot({path:`${root}/chords.png`});await chords.getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.title(),title);assert.deepEqual(errors,[]);
  await writeFile(`${root}/report.json`,JSON.stringify({status:'passed',runtime,normalStyle,layouts,contrast,checks:['independent entries','six stem choices, kit-piece option and submix presets','no chord controls in split','no model controls in chords','cancel preserves project'],errors,root},null,2));console.log(root);
-}finally{await app.close();}
+}finally{await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().forEach(window=>window.destroy())).catch(()=>{});await app.close();}

@@ -16,7 +16,7 @@ export function auditPublication(root, ref) {
     return { mode: fields[0], oid: fields[ref ? 2 : 1], name, stage: ref ? '0' : fields[2] };
   });
   if (!entries.length) throw new Error('No staged or committed publication files found.');
-  const allowed = /^(?:src\/|electron\/|scripts\/|tests\/|docs\/|third_party\/|\.github\/|\.githooks\/|\.gitattributes$|\.gitignore$|[A-Z][A-Z_]*(?:\.md)?$|package(?:-lock)?\.json$|tsconfig\.json$|vite\.config\.ts$|index\.html$)/;
+  const allowed = /^(?:src\/|electron\/|scripts\/|tools\/|tests\/|docs\/|third_party\/|\.github\/|\.githooks\/|\.gitattributes$|\.gitignore$|[A-Z][A-Z_]*(?:\.md)?$|package(?:-lock)?\.json$|tsconfig\.json$|vite\.config\.ts$|index\.html$)/;
   const excluded = /(?:^|\/)(?:\.git|\.local|\.research|\.codex|\.agents|node_modules|dist|dist-electron|release|coverage|test-results|secrets|logs)(?:\/|$)|^docs\/evidence\/|(?:^|\/)\.env(?:\.|$)|(?:^|\/)(?:id_rsa|id_ed25519|credentials[^/]*)(?:$|\.)/i;
   const media = /\.(?:nbsx|nbs|mid|midi|flp|wav|ogg|mp3|mp4|pcm|png|jpe?g|webp|gif|jar|class|dll|so|dylib|exe|msi|zip|7z|pem|key|p12|pfx|jks|keystore)$/i;
   for (const entry of entries) {

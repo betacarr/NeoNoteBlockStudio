@@ -1,5 +1,6 @@
 import { assertAudioProjectSize, inspectAudioClipSelection } from './audio-region-clipboard';
 import { MAX_PROJECT_TICK } from './expansion';
+import { idAllocator } from './session/identity';
 import { createTempoMap, type TempoMap } from './time';
 import type { AudioClip, Project } from './types';
 
@@ -15,13 +16,22 @@ export function planAudioTrim(clip: AudioClip, timing: TempoMap, edge: AudioTrim
   if (!Number.isFinite(tick)) return;
   const start = timing.seconds(clip.start);
   const end = start + clip.durationSeconds;
-  const requestedTick = Math.max(0, Math.min(MAX_PROJECT_TICK, tick));
+  const requestedTick = Math.round(Math.max(0, Math.min(MAX_PROJECT_TICK, tick)));
   const requested = timing.seconds(requestedTick);
   const minimum = Math.min(MIN_AUDIO_DURATION, clip.durationSeconds);
   if (edge === 'start') {
-    const boundary = Math.max(0, start - clip.offsetSeconds, end - MAX_AUDIO_DURATION, Math.min(end - minimum, requested));
-    if (Math.abs(boundary - start) < 1e-9) return;
-    return { start: boundary === requested ? requestedTick : timing.tick(boundary),
+    const earliest = Math.max(0, start - clip.offsetSeconds, end - MAX_AUDIO_DURATION);
+    const latest = end - minimum;
+    // The inverse tempo map can land just across an integer due to floating-point precision.
+    const boundaryTick = (seconds: number, limit: (value: number) => number) => {
+      const tick = timing.tick(seconds), integer = Math.round(tick);
+      return Math.abs(timing.seconds(integer) - seconds) < 1e-9 ? integer : limit(tick);
+    };
+    const minTick = boundaryTick(earliest, Math.ceil), maxTick = boundaryTick(latest, Math.floor);
+    const next = Math.max(minTick, Math.min(maxTick, requestedTick));
+    if (next === clip.start || minTick > maxTick) return;
+    const boundary = timing.seconds(next);
+    return { start: next,
       offsetSeconds: Math.max(0, clip.offsetSeconds + (boundary - start)), durationSeconds: end - boundary };
   }
   const max = Math.min(MAX_AUDIO_DURATION, timing.seconds(MAX_PROJECT_TICK) - start,
@@ -36,7 +46,7 @@ export function audioSourceDuration(project: Project, clip: AudioClip, decodedDu
   return file ? file.frames / file.sampleRate : decodedDuration ?? clip.offsetSeconds + clip.durationSeconds;
 }
 
-export function audioClipWithRange(clip: AudioClip, range: AudioRange): AudioClip {
+export function audioClipWithRange(clip: AudioClip, range: AudioRange, keepAnalysis = false): AudioClip {
   const next = { ...clip, ...range };
   const markers = clip.chords ?? (clip.analysis?.analysisPerformed !== false ? clip.analysis?.chords : undefined);
   // A preview asset in analysis represents the old visible crop. Keep its
@@ -45,7 +55,7 @@ export function audioClipWithRange(clip: AudioClip, range: AudioRange): AudioCli
     next.chords = markers;
     next.chordOriginSeconds = clip.chordOriginSeconds ?? clip.offsetSeconds;
   }
-  delete next.analysis;
+  if (!keepAnalysis) delete next.analysis;
   return next;
 }
 
@@ -55,6 +65,7 @@ export function planAudioSplit(project: Project, ids: ReadonlySet<string>, tick:
   const selection = inspectAudioClipSelection(project, ids, visible);
   if (!selection.ok) return selection;
   if (!Number.isFinite(tick) || tick < 0 || tick > MAX_PROJECT_TICK) return { ok: false, reason: '播放头位置无效。' };
+  tick = Math.round(tick);
   const timing = createTempoMap(project), at = timing.seconds(tick);
   const cuts: Extract<AudioSplit, { ok: true }>['cuts'] = [];
   for (const clip of selection.clips) {
@@ -73,10 +84,11 @@ export function planAudioSplit(project: Project, ids: ReadonlySet<string>, tick:
 }
 
 export function prepareAudioSplit(project: Project, cuts: Extract<AudioSplit, { ok: true }>['cuts']) {
+  const fresh = idAllocator(project);
   const pairs = new Map(cuts.map(({ clip, left, right }) => {
     const before = audioClipWithRange(clip, left);
     const after = audioClipWithRange(clip, right);
-    after.id = crypto.randomUUID();
+    after.id = fresh();
     if (after.chords) after.chords = after.chords.map(chord => ({ ...chord }));
     return [clip.id, { before, after }];
   }));

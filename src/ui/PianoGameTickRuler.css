@@ -1,0 +1,108 @@
+.piano-surface[data-game-tick-inspection="true"] {
+  grid-template-rows: 29px minmax(0, 1fr) 14px;
+}
+.piano-surface[data-game-tick-inspection="true"] > :is([data-testid="locate-mapped-drums"], .drum-row-headers) { margin-top: 29px; }
+.agent-game-ruler {
+  grid-column: 1 / -1;
+  isolation: isolate;
+  z-index: 3;
+  position: relative;
+  background: var(--bg-well);
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--fg-primary);
+  user-select: none;
+  font: 10px Consolas, monospace;
+}
+.agent-game-ruler-key {
+  position: absolute;
+  z-index: 1;
+  inset: 0 auto 0 0;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 1px;
+  padding: 0 5px;
+  background: var(--glass-control);
+  border-right: 1px solid var(--border-strong);
+  line-height: 11px;
+}
+.agent-game-ruler-key b { color: var(--fg-primary); font-size: 9px; }
+.agent-game-ruler-key span { color: var(--fg-secondary); }
+.agent-game-ruler-line {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 4px;
+  pointer-events: none;
+  background: var(--fg-muted);
+}
+.agent-game-ruler-line[data-major="true"] { height: 7px; background: var(--fg-secondary); }
+.agent-game-ruler-line > span { position: absolute; bottom: 10px; left: 3px; color: var(--fg-secondary); }
+.agent-game-ruler-marker {
+  --agent-marker: var(--fg-secondary);
+  position: absolute;
+  bottom: 0;
+  height: 13px;
+}
+.agent-game-ruler-marker[data-collision="true"] { --agent-marker: var(--state-warning); }
+.agent-game-ruler-marker > button {
+  position: absolute;
+  left: -7px;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.agent-game-ruler-marker > button > span {
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--agent-marker);
+  background: var(--glass-control);
+  transform: rotate(45deg);
+}
+.agent-game-ruler-marker[data-collision="true"] > button > span {
+  background: var(--agent-marker);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--bg-canvas) 100%, transparent);
+}
+.agent-game-ruler-marker > button:is(:hover,:focus-visible) { background: var(--glass-control-hover); outline: 1px solid var(--agent-marker); }
+.agent-game-ruler-tooltip {
+  display: none;
+  position: absolute;
+  top: 16px;
+  left: var(--agent-tip-offset);
+  width: 234px;
+  padding: 8px 10px;
+  gap: 3px;
+  background: var(--glass-control);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--bg-canvas) 53%, transparent);
+  color: var(--fg-primary);
+  pointer-events: none;
+}
+.agent-game-ruler-marker:is(:hover,:focus-within) { z-index: 2; }
+.agent-game-ruler-marker:is(:hover,:focus-within) .agent-game-ruler-tooltip { display: grid; }
+.agent-game-ruler-tooltip strong { color: var(--agent-marker); }
+.agent-game-ruler-tooltip small { color: var(--fg-primary); }
+.agent-game-ruler-close {
+  z-index: 3;
+  position: absolute;
+  right: 1px;
+  top: 3px;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--glass-control);
+  color: var(--fg-primary);
+  font: 15px "Segoe UI", sans-serif;
+  line-height: 17px;
+  cursor: pointer;
+}
+.agent-game-ruler-close:is(:hover,:focus-visible) { background: var(--glass-control-hover); outline: 1px solid var(--focus-ring); }

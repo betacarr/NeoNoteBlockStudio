@@ -1,6 +1,6 @@
 import { audioClipEnd, validateAudioClips } from './audio-clips';
 import { requireEmbeddedAudioWorkspace, validateAudioAssets, validateAudioWorkspace } from './audio-assist';
-import { assetBytes, NBSX_SAVE_TIMESTAMP, resourceIndex, sameAsset, sizeBudget } from './clipboard-resources';
+import { assetBytes, NBSX_SAVE_TIMESTAMP, rescaleTick, resourceIndex, sameAsset, sizeBudget } from './clipboard-resources';
 import { MAX_PROJECT_TICK } from './expansion';
 import { uid, validateProject } from './project';
 import type { Asset, AudioClip, Diagnostic, Project, Track } from './types';
@@ -145,10 +145,10 @@ export function planAudioClipPaste(project: Project, clipboard: AudioClipClipboa
       usedIds.add(source.id); assets.push(structuredClone(source));
     }
   }
-  const first = clipboard.clips.reduce((minimum, clip) => Math.min(minimum, clip.start), Infinity), ratio = project.ppq / clipboard.ppq;
+  const first = clipboard.clips.reduce((minimum, clip) => Math.min(minimum, clip.start), Infinity);
   const ids = new Map(clipboard.clips.map(clip => [clip.id, freshId()]));
   const clips = clipboard.clips.map(source => {
-    const start = tick + (source.start - first) * ratio;
+    const start = Math.round(tick) + rescaleTick(source.start - first, clipboard.ppq, project.ppq);
     if (!validTick(start)) throw new Error('音频片段粘贴起点超过工程范围。');
     const clip = { ...structuredClone(source), id: ids.get(source.id)!, trackId: destinations.get(source.trackId)!.id, start };
     if (clip.separation && ids.has(clip.separation.sourceClipId)) clip.separation.sourceClipId = ids.get(clip.separation.sourceClipId)!;

@@ -5,6 +5,7 @@ export const PIANO_MAX_ZOOM = 220;
 export const PIANO_MIN_ROW_HEIGHT = .25, PIANO_MAX_ROW_HEIGHT = 48, PIANO_DEFAULT_ROW_HEIGHT = 18;
 const DEFAULT_ZOOM = 72, DEFAULT_ROW_HEIGHT = PIANO_DEFAULT_ROW_HEIGHT;
 
+export const DRUM_MIN_ROW_HEIGHT = 11;
 export interface DrumRowLabel { midi: number; label: string; mapped: boolean; mappingName?: string; range?: 'in' | 'out' | 'mixed' | 'unmapped' }
 export const pianoRowHeaderWidth = (drums: boolean): number => drums ? 204 : 58;
 /** The same origin serves drawing, hit testing and scroll anchoring. */
@@ -45,6 +46,7 @@ export interface PianoViewInput {
   zoom: number;
   mode: 'locate' | 'fit';
   startTick?: number;
+  drums?: boolean;
 }
 export interface PianoViewPlan { x: number; y: number; zoom: number; rowHeight: number }
 
@@ -61,11 +63,12 @@ export function planPianoView(input: PianoViewInput): PianoViewPlan {
   const empty = input.notes.length === 0;
   if (empty) { firstTick = 0; minimumPitch = maximumPitch = 60; }
   const pitchSpan = maximumPitch - minimumPitch + 1;
-  const rowHeight = empty ? DEFAULT_ROW_HEIGHT : Math.min(DEFAULT_ROW_HEIGHT, height / (pitchSpan + 4));
+  const fitHeight = empty ? DEFAULT_ROW_HEIGHT : Math.min(DEFAULT_ROW_HEIGHT, height / (pitchSpan + 4));
+  const rowHeight = input.drums ? Math.max(DRUM_MIN_ROW_HEIGHT, fitHeight) : fitHeight;
   const zoom = empty ? DEFAULT_ZOOM : input.mode === 'fit'
     ? clampPianoZoom((width - 48) * ppq / Math.max(endTick - firstTick, 4 * ppq))
     : clampPianoZoom(input.zoom < 24 ? DEFAULT_ZOOM : input.zoom);
-  // Fit always shows the entire supplied envelope; startTick is a locate/empty hint.
+  // Drum rows preserve legibility even when the full pitch range needs scrolling; startTick is a locate/empty hint.
   const tick = (empty || input.mode === 'locate') && Number.isFinite(input.startTick) ? input.startTick! : firstTick;
   const x = Math.max(0, tick * zoom / ppq - 24);
   const centerRow = 127 - (minimumPitch + maximumPitch) / 2 + .5;

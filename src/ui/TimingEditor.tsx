@@ -7,7 +7,7 @@ import { CommitNumberInput } from './CommitNumberInput';
 
 export function TimingEditor({ project, meter, tempo, playhead, onEdit, onSeek, contextKey = project.id, onNumberPending }: {
   project: Project; meter: MeterMap; tempo: TempoMap; playhead: number;
-  onEdit: (label: string, change: (project: Project) => void) => void; onSeek: (tick: number) => void;
+  onEdit: (label: string, change: (project: Project) => void) => void | boolean; onSeek: (tick: number) => void;
   contextKey?: string; onNumberPending?: (field: string, pending: boolean) => void;
 }) {
   const signatures = useMemo(() => { const events = new Map(project.timeSignatures.map(event => [event.tick, event])); if (!events.has(0)) events.set(0, { tick: 0, numerator: 4, denominator: 4 }); return [...events.values()].sort((a, b) => a.tick - b.tick); }, [project.timeSignatures]);

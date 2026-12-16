@@ -56,7 +56,7 @@ export function finishRecordedPress(project: Project, press: RecordedPress, posi
     || !finite(press.linearTick, 0, Number.MAX_SAFE_INTEGER)) return;
   if (position && (!finite(position.tick) || !finite(position.linearTick, 0, Number.MAX_SAFE_INTEGER) || press.live && position.linearTick < press.linearTick)) return;
   const quantized = createMeterMap(project).snap(press.absoluteTick, press.snap ? project.ppq * 4 / press.snap : 1);
-  let tick = Math.max(0, press.sourceTick + quantized - press.absoluteTick);
+  let tick = Math.max(0, quantized - region.start + region.offset);
   if (region.loop) tick %= pattern.length;
   const duration = press.live ? Math.max(1, Math.round((position?.linearTick ?? press.linearTick) - press.linearTick)) : Math.max(1, Math.round(press.duration));
   const caret = quantized + duration;

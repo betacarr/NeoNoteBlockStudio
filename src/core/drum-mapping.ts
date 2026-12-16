@@ -2,9 +2,9 @@ import type { Diagnostic, FlatNote, Project } from './types';
 
 const validNumber = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 /** Optional embedded mappings extend NBSX v2 without rewriting source triggers. */
-export function validateDrumMappings(project: Project): void {
+export function validateDrumMappings(project: Project, knownIds?:Set<string>): void {
   if (project.drumPresets !== undefined && (!Array.isArray(project.drumPresets) || project.drumPresets.length > 1024)) throw new Error('鼓组预设列表无效或超过 1024 个。');
-  const presetIds = new Set<string>(), ids = new Set<string>();
+  const presetIds = new Set<string>(), ids = knownIds ?? new Set<string>();
   const id = (value: unknown) => { if (typeof value !== 'string' || !value || ids.has(value)) throw new Error('鼓组预设存在缺失或重复标识。'); ids.add(value); };
   for (const preset of project.drumPresets ?? []) {
     if (!preset || typeof preset !== 'object') throw new Error('鼓组预设无效。');
